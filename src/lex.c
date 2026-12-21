@@ -1,0 +1,209 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdbool.h>
+#include <string.h>
+
+#include "lex.h"
+
+#define MIN_LIST_CAPACITY 8192
+
+static void append_token(struct lex_token_list *token_list, struct lex_token token) {
+    if (token_list->length == token_list->capacity) {
+        size_t new_capacity = token_list->capacity == 0 ? MIN_LIST_CAPACITY : 2 * token_list->capacity;
+        struct lex_token *new_list = realloc(token_list->list, new_capacity * sizeof(struct lex_token));
+        if (new_list == NULL) {
+            fprintf(stderr, "err: realloc failure in token list\n");
+            free(token_list->list);
+            exit(EXIT_FAILURE);
+        }
+
+        token_list->list = new_list;
+        token_list->capacity = new_capacity;
+    }
+    token_list->list[token_list->length++] = token;
+}
+
+static struct lex_token make_token(enum lex_type token_type, const char *start_char, const char *cur_char, const char **current_ptr, int cur_line) {
+    *current_ptr = cur_char;
+    return (struct lex_token) { 
+        .type = token_type,
+        .start =  start_char,
+        .length = (size_t) (cur_char - start_char),
+        .line = cur_line
+    };
+}
+
+static void whitespace(const char **cur_char, int* line) {
+    while (1) {
+        switch (**cur_char) {
+            case ' ':
+            case '\r':
+            case '\v':
+            case '\f':
+            case '\t':
+                (*cur_char)++;
+                break;
+            case '\n':
+                (*line)++;
+                (*cur_char)++;
+                break;
+            default:
+                return;
+        }
+    }
+}
+
+static bool match(const char **current, char expected) {
+    if (**current != expected)
+        return false;
+    (*current)++;
+    return true;
+}
+
+static bool is_keyword(const char *start, size_t len, const char *kw) {
+    return strlen(kw) == len && memcmp(start, kw, len) == 0;
+}
+
+static struct lex_token choose_identifier_token(const char *start_char, const char *cur_char, const char **current_ptr, int line) {
+    size_t len = (size_t)(cur_char - start_char);
+
+    if (is_keyword(start_char, len, "if"))   return make_token(LEX_IF, start_char, cur_char, current_ptr, line);
+    if (is_keyword(start_char, len, "else")) return make_token(LEX_ELSE, start_char, cur_char, current_ptr, line);
+    if (is_keyword(start_char, len, "rep"))  return make_token(LEX_REP, start_char, cur_char, current_ptr, line);
+    if (is_keyword(start_char, len, "ret")) return make_token(LEX_RET, start_char, cur_char, current_ptr, line);
+
+    if (is_keyword(start_char, len, "i8"))   return make_token(LEX_I8, start_char, cur_char, current_ptr, line);
+    if (is_keyword(start_char, len, "i16"))  return make_token(LEX_I16, start_char, cur_char, current_ptr, line);
+    if (is_keyword(start_char, len, "i32"))  return make_token(LEX_I32, start_char, cur_char, current_ptr, line);
+    if (is_keyword(start_char, len, "i64"))  return make_token(LEX_I64, start_char, cur_char, current_ptr, line);
+
+    if (is_keyword(start_char, len, "f32"))  return make_token(LEX_F32, start_char, cur_char, current_ptr, line);
+    if (is_keyword(start_char, len, "f64"))  return make_token(LEX_F64, start_char, cur_char, current_ptr, line);
+
+    return make_token(LEX_IDENTIFIER, start_char, cur_char, current_ptr, line);
+}
+
+static struct lex_token scan_token(const char **current_ptr, int* line) {
+    const char *current = *current_ptr;
+    whitespace(&current, line); // handle whitespace
+    const char *start = current; // next token
+
+    // safe EOF case
+    if (*current == '\0')
+        return make_token(LEX_EOF, start, current, current_ptr, *line);
+
+    const char c = *(current++);
+    // identifier, allow leading underscores
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_') {
+        while (
+            (*current >= 'A' && *current <= 'Z') || 
+            (*current >= 'a' && *current <= 'z') || 
+            (*current >= '0' && *current <= '9') ||
+            *current == '_') {
+            current++;
+        }
+        
+        // make, return token
+        return choose_identifier_token(start, current, current_ptr, *line);
+        // return make_token(LEX_IDENTIFIER, start, current, current_ptr, *line);
+    }
+
+    // number
+    if (c >= '0' && c <= '9') {
+        while (*current >= '0' && *current <= '9')
+            current++;
+        
+        // in case of a decimal
+        if (*current == '.' && (*(current + 1) >= '0' && *(current + 1) <= '9')) {
+            current++;
+            while (*current >= '0' && *current <= '9')
+                current++;
+            
+            // make, return token
+            return make_token(LEX_FLOAT, start, current, current_ptr, *line);
+        }
+        
+        // make, return token
+        return make_token(LEX_INT, start, current, current_ptr, *line);
+    }
+    
+    switch (c) {
+        case '(':
+            return make_token(LEX_LEFT_PAREN, start, current, current_ptr, *line);
+        case ')':
+            return make_token(LEX_RIGHT_PAREN, start, current, current_ptr, *line);
+        case '[':
+            return make_token(LEX_LEFT_BRACKET, start, current, current_ptr, *line);
+        case ']':
+            return make_token(LEX_RIGHT_BRACKET, start, current, current_ptr, *line);
+        case '{':
+            return make_token(LEX_LEFT_BRACE, start, current, current_ptr, *line);
+        case '}':
+            return make_token(LEX_RIGHT_BRACE, start, current, current_ptr, *line);
+        case ';':
+            return make_token(LEX_SEMICOLON, start, current, current_ptr, *line);
+        case ',':
+            return make_token(LEX_COMMA, start, current, current_ptr, *line);
+        case '.':
+            return make_token(LEX_DOT, start, current, current_ptr, *line);
+        case '-':
+            return make_token(LEX_MINUS, start, current, current_ptr, *line);
+        case '+':
+            return make_token(LEX_PLUS, start, current, current_ptr, *line);
+        case '/':
+            return make_token(LEX_SLASH, start, current, current_ptr, *line);
+        case '*':
+            return make_token(LEX_STAR, start, current, current_ptr, *line);
+        case '!':
+            return make_token((match(&current, '=') ? LEX_BANG_EQUAL : LEX_BANG), start, current, current_ptr, *line);
+        case '=':
+            return make_token((match(&current, '=') ? LEX_EQUAL_EQUAL : LEX_EQUAL), start, current, current_ptr, *line);
+        case '<':
+            return make_token((match(&current, '=') ? LEX_LESS_EQUAL : LEX_LESS), start, current, current_ptr, *line);
+        case '>':
+            return make_token((match(&current, '=') ? LEX_GREATER_EQUAL : LEX_GREATER), start, current, current_ptr, *line);
+        case '&':
+            return make_token((match(&current, '&') ? LEX_AND_AND : LEX_AND), start, current, current_ptr, *line);
+        case '|':
+            return make_token((match(&current, '|') ? LEX_OR_OR : LEX_OR), start, current, current_ptr, *line);
+        case '^':
+            return make_token(LEX_XOR, start, current, current_ptr, *line);
+        case '%':
+            return make_token(LEX_PERCENT, start, current, current_ptr, *line);
+    }
+
+    // error token
+    return make_token(LEX_ERROR, start, current, current_ptr, *line);
+}
+
+struct lex_token_list scan_token_list(const char *source) {
+    // in replacement for a 'lexer struct'
+    const char *current = source;
+    int line = 1;
+    struct lex_token_list token_list = { .list = NULL, .capacity = 0, .length = 0 }; 
+
+    // scan the list
+    while (1) {
+        struct lex_token cur_token = scan_token(&current, &line);
+        append_token(&token_list, cur_token);
+        if (cur_token.type == LEX_EOF) {
+            break;
+        }
+    }
+    return token_list;
+}
+
+void dump_token_list(const struct lex_token_list *token_list) {
+    printf("lex_token_list: \n");
+    for (size_t i = 0; i < token_list->length; i++) {
+        struct lex_token cur_token = token_list->list[i];
+        printf("[ %8d | %8.*s | %8d ]\n", cur_token.type, (int) (cur_token.length), cur_token.start, cur_token.line);
+    }
+}
+
+void free_token_list(struct lex_token_list *token_list) {
+    free(token_list->list);
+    token_list->list = NULL;
+    token_list->capacity = 0;
+    token_list->length = 0;
+}

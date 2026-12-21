@@ -1,0 +1,8 @@
+.vscode
+.vscode/
+src/*.d
+src/*.o
+elkc
+output.ll
+bin
+bin/
