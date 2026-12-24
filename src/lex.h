@@ -25,12 +25,15 @@ enum lex_type {
 
     // keywords
     LEX_IF, LEX_ELSE, LEX_REP,
+
+    // identifier
     LEX_I8, LEX_I16, LEX_I32, LEX_I64,
     LEX_F32, LEX_F64,
-    // LEX_STR,
+    LEX_STR_TYPE,
+    LEX_IDENTIFIER,
 
-    // identifiers
-    LEX_IDENTIFIER, LEX_STRING, LEX_INT, LEX_FLOAT,
+    // literal
+    LEX_INT, LEX_FLOAT, LEX_STR_LIT, 
 
     LEX_RET, LEX_ERROR, LEX_EOF,
 };

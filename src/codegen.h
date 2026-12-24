@@ -21,7 +21,7 @@ struct codegen {
     // printf stuff added later (don't cheat)
     LLVMValueRef printf_func;
     LLVMTypeRef printf_type;
-    LLVMValueRef i32_fmt, i64_fmt, f64_fmt; // format slots
+    LLVMValueRef i32_fmt, i64_fmt, f64_fmt, str_fmt; // format slots
 };
 
 struct codegen_val {

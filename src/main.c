@@ -52,6 +52,7 @@ int main(int argc, char *argv[]) {
 
     const char *source = read_file(argv[1]);
 
+    // IMPORTANT: note: the lex_token_list ptrs are referenced in ast, so free memory by LIFO
     if (argc == 3) {
         const char *option = argv[2];
         if (strcmp(option, "--dump-tokens") == 0) {

@@ -47,13 +47,44 @@ static struct ast_node *binary_ast_node(const struct lex_token *operator, struct
     return operator_node;
 }
 
+static void panic_mode_recovery(struct parser *p) {
+    if (!reached_end(p))
+        p->pos++;
+    
+    while (!reached_end(p)) {
+        if (p->pos > 0 && p->list->list[p->pos - 1].type == LEX_SEMICOLON)
+            return;
+    
+        const struct lex_token *token = peek_token(p);
+        if (token == NULL) 
+            return;
+        
+        switch (token->type) {
+            case LEX_IF:
+            case LEX_REP:
+            case LEX_RET:
+            case LEX_I8:
+            case LEX_I16:
+            case LEX_I32:
+            case LEX_I64:
+            case LEX_F32:
+            case LEX_F64:
+            case LEX_STR_TYPE:
+                return;
+            default:
+                break;
+        }
+
+        p->pos++;
+    }
+}
+
 // descent
 // ok, so my thoughts on structure of descent are:
 // statement --> expression --> additive|multiplicative|unary|primary
 
 // forward decl
 static struct ast_node *parse_expression(struct parser *p);
-
 static struct ast_node *parse_primary(struct parser *p) {
     const struct lex_token *cur_token = peek_token(p);
 
@@ -62,13 +93,8 @@ static struct ast_node *parse_primary(struct parser *p) {
         return NULL;
     }
 
-    // numbers
-    if (cur_token->type == LEX_INT) {
-        if (!reached_end(p)) p->pos++;
-        return make_ast_node(AST_LEAF, cur_token);
-    }
-
-    if (cur_token->type == LEX_FLOAT) {
+    // numbers + str support
+    if (cur_token->type == LEX_INT || cur_token->type == LEX_FLOAT || cur_token->type == LEX_STR_LIT) {
         if (!reached_end(p)) p->pos++;
         return make_ast_node(AST_LEAF, cur_token);
     }
@@ -198,10 +224,12 @@ struct ast_node_list *parse(const struct lex_token_list *token_list) {
 
     while (!reached_end(&p)) {
         struct ast_node *statement = parse_statement(&p);
-        if (statement != NULL) {
-            append_ast_node(node_list, statement);
-            free(statement);
+        if (!statement) {
+            panic_mode_recovery(&p);
+            continue;
         }
+        append_ast_node(node_list, statement);
+        free(statement); // make sure the children stay in the list
     }
 
     if (p.had_error) {

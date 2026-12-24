@@ -4,9 +4,7 @@
 #include <llvm-c/Core.h>
 #include <llvm-c/Analysis.h>
 
-// 'void' signifies no arguments. otherwise it's 'unspecified'
 int main(void) {
-    
     // LLVM context, module, IR builder
     LLVMContextRef context = LLVMContextCreate();
     LLVMModuleRef module = LLVMModuleCreateWithNameInContext("elk_test_compiler_module", context);

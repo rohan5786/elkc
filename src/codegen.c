@@ -64,6 +64,9 @@ static void emit_print(struct codegen *c, struct codegen_val val) {
         case LEX_F64:
             arg_format = get_format(c, &c->f64_fmt, "%f\n", "f64_fmt");
             break;
+        case LEX_STR_TYPE:
+            arg_format = get_format(c, &c->str_fmt, "%s\n", "str_fmt");
+            break;
         default:
             codegen_err(c, NULL, "cannot print unsupported datatype");
             return;
@@ -73,9 +76,91 @@ static void emit_print(struct codegen *c, struct codegen_val val) {
     LLVMBuildCall2(c->builder, c->printf_type, c->printf_func, printf_args, 2, "printf_call");
 }
 
+static LLVMValueRef get_or_declare_func(struct codegen *c, const char *name, LLVMTypeRef func_type) {
+    LLVMValueRef func = LLVMGetNamedFunction(c->module, name);
+    if (func == NULL)
+        func = LLVMAddFunction(c->module, name, func_type);
+    return func;
+}
+
+// IMPORTANT: note: based on GC choices, this is susceptible to change. idrk what to do yet
+static LLVMValueRef emit_str_concat(struct codegen *c, LLVMValueRef left_str, LLVMValueRef right_str) {
+    // used functions
+    LLVMTypeRef i8_type = LLVMInt8TypeInContext(c->ctx);
+    LLVMTypeRef i32_type = LLVMInt32TypeInContext(c->ctx);
+    LLVMTypeRef i64_type = LLVMInt64TypeInContext(c->ctx);
+    LLVMTypeRef void_type = LLVMVoidTypeInContext(c->ctx);
+    LLVMTypeRef ptr_type = LLVMPointerTypeInContext(c->ctx, 0);
+
+    // malloc, strlen, memcpy ==> void *, size_t, void *
+    LLVMTypeRef malloc_type = LLVMFunctionType(ptr_type, (LLVMTypeRef []) { i64_type }, 1, 0);
+    LLVMTypeRef strlen_type = LLVMFunctionType(i64_type, (LLVMTypeRef []) { ptr_type }, 1, 0);
+    LLVMTypeRef memcpy_type = LLVMFunctionType(ptr_type, (LLVMTypeRef []) { ptr_type, ptr_type, i64_type }, 3, 0);
+    LLVMTypeRef exit_type = LLVMFunctionType(void_type, (LLVMTypeRef []) { i32_type }, 1, 0);
+    LLVMTypeRef puts_type = LLVMFunctionType(i32_type, (LLVMTypeRef []) { ptr_type }, 1, 0); // runtime err msg for malloc failure
+
+    LLVMValueRef malloc_func = get_or_declare_func(c, "malloc", malloc_type);
+    LLVMValueRef strlen_func = get_or_declare_func(c, "strlen", strlen_type);
+    LLVMValueRef memcpy_func = get_or_declare_func(c, "memcpy", memcpy_type);
+    LLVMValueRef exit_func = get_or_declare_func(c, "exit", exit_type);
+    LLVMValueRef puts_func = get_or_declare_func(c, "puts", puts_type);
+
+    // now, concatenation. process is very simple;
+    // get len1, len2. then malloc a space in memory and copy over using memcpy
+    LLVMValueRef len1 = LLVMBuildCall2(
+        c->builder, strlen_type, strlen_func, (LLVMValueRef []) { left_str }, 1, "len1"
+    );
+    LLVMValueRef len2 = LLVMBuildCall2(
+        c->builder, strlen_type, strlen_func, (LLVMValueRef []) { right_str }, 1, "len2"
+    );
+
+    // (only one \0 ==> len1 + len2 + 1). nt = null terminator
+    LLVMValueRef len2_with_nt = LLVMBuildAdd(c->builder, len2, LLVMConstInt(i64_type, 1, 0), "len2_with_nt");
+    LLVMValueRef total_len = LLVMBuildAdd(c->builder, len1, len2_with_nt, "total_len");
+
+    // allocate buffer
+    LLVMValueRef buffer = LLVMBuildCall2(
+        c->builder, malloc_type, malloc_func, (LLVMValueRef []) { total_len }, 1, "malloc_len"
+    );
+    
+    // null check (malloc); bb = basic block
+    LLVMBasicBlockRef current_bb = LLVMGetInsertBlock(c->builder);
+    LLVMValueRef current_func = LLVMGetBasicBlockParent(current_bb); // inside of func
+    
+    LLVMBasicBlockRef malloc_bad_bb = LLVMAppendBasicBlockInContext(c->ctx, current_func, "malloc_bad");
+    LLVMBasicBlockRef malloc_good_bb = LLVMAppendBasicBlockInContext(c->ctx, current_func, "malloc_good");
+
+    LLVMValueRef buffer_is_null = LLVMBuildIsNull(c->builder, buffer, "buffer_is_null");
+    LLVMBuildCondBr(c->builder, buffer_is_null, malloc_bad_bb, malloc_good_bb);
+
+    // malloc bad
+    LLVMPositionBuilderAtEnd(c->builder, malloc_bad_bb);
+
+    // err messaging at runtime
+    LLVMValueRef err_msg = LLVMBuildGlobalStringPtr(c->builder, "runtime err: malloc failure in str concat", "err_msg");
+    LLVMBuildCall2(c->builder, puts_type, puts_func, (LLVMValueRef []) { err_msg }, 1, "");
+
+    LLVMBuildCall2(c->builder, exit_type, exit_func, (LLVMValueRef []) { LLVMConstInt(i32_type, 1, 0) }, 1, ""); // exit 1
+    LLVMBuildUnreachable(c->builder);
+    // malloc good
+    LLVMPositionBuilderAtEnd(c->builder, malloc_good_bb); // (continue)
+
+    // memcpy
+    LLVMBuildCall2(
+        c->builder, memcpy_type, memcpy_func, (LLVMValueRef []) { buffer, left_str, len1 }, 3, "memcpy1"
+    );
+    LLVMValueRef buffer_tail_ptr = LLVMBuildGEP2(
+        c->builder, i8_type, buffer, (LLVMValueRef []) { len1 }, 1, "buffer_tail_ptr"
+    );
+    LLVMBuildCall2(
+        c->builder, memcpy_type, memcpy_func, (LLVMValueRef []) {buffer_tail_ptr, right_str, len2_with_nt}, 3, "memcpy2"
+    );
+
+    return buffer;
+}
+
 // forward decl
 static struct codegen_val codegen_node(struct codegen *c, struct ast_node *root_node);
-
 static struct codegen_val codegen_expr_node(struct codegen *c, struct ast_node *node) {
     // operates on children. so, first check node->value/node->children existence
     if (node->value == NULL || node->children == NULL)
@@ -89,9 +174,16 @@ static struct codegen_val codegen_expr_node(struct codegen *c, struct ast_node *
         if (operand.value == NULL)
             return operand;
         
-        if (operator == LEX_PLUS)
+        if (operator == LEX_PLUS) {
+            if (operand.type == LEX_STR_LIT || operand.type == LEX_STR_TYPE)
+                return codegen_err(c, node->value, "cannot apply unary operator '+' to type str");
             return operand;
+        }
         if (operator == LEX_MINUS) {
+            // str case
+            if (operand.type == LEX_STR_LIT || operand.type == LEX_STR_TYPE)
+                return codegen_err(c, node->value, "cannot apply unary operator '-' to type str");
+
             LLVMValueRef res_val = (operand.type == LEX_F32 || operand.type == LEX_F64) 
                 ? LLVMBuildFNeg(c->builder, operand.value, "fnegtmp")
                 : LLVMBuildNeg(c->builder, operand.value, "inegtmp");
@@ -113,6 +205,14 @@ static struct codegen_val codegen_expr_node(struct codegen *c, struct ast_node *
         
         bool is_float = left_val.type == LEX_F32 || left_val.type == LEX_F64;
         LLVMValueRef res_val;
+
+        // string type case
+        if (left_val.type == LEX_STR_TYPE || left_val.type == LEX_STR_LIT) {
+            if (operator != LEX_PLUS)
+                return codegen_err(c, node->value, "cannot perform non-concatenation operation on str types");
+            res_val = emit_str_concat(c, left_val.value, right_val.value);
+            return (struct codegen_val) {.value = res_val, .type = left_val.type};
+        }
         
         switch (operator) {
             case LEX_PLUS:
@@ -176,6 +276,44 @@ static struct codegen_val codegen_build_literal(struct codegen *c, struct ast_no
         LLVMValueRef val = LLVMConstReal(LLVMDoubleTypeInContext(c->ctx), parsed_float);
         return (struct codegen_val) {.value = val, .type = LEX_F64};
     }
+    // this will consider a literal and give out the type it is
+    // important: note: (soon) when vartable is implemented, ast should give str literals to the tree
+    if (token->type == LEX_STR_LIT) {
+        if (token->length < 2 || token->start[0] != '"' || token->start[token->length - 1] != '"')
+            return codegen_err(c, token, "str literal malformed");
+        // includes quotes
+        const char *start_char = token->start + 1;
+        const char *end_char = start_char + (token->length - 2); // -1 for extra byte, -1 for \"
+
+        char *out = malloc((size_t) (end_char - start_char + 1));
+        if (out == NULL)
+            return codegen_err(c, token, "malloc err in codegen");
+        
+        char *dst = out; // pointer to modify chars of out
+        while (start_char < end_char) {
+            if (*start_char != '\\' || start_char + 1 == end_char) {
+                *dst++ = *start_char++;
+                continue;
+            }
+            start_char++; // consume '\\'
+            switch (*start_char) {
+                case 'n': *dst++ = '\n'; break;
+                case 't': *dst++ = '\t'; break;
+                case 'r': *dst++ = '\r'; break;
+                case '\\': *dst++ = '\\'; break;
+                case '"': *dst++ = '\"'; break;
+                default:
+                    free(out);
+                    return codegen_err(c, token, "unsupported str escape sequence");
+            }
+            start_char++;
+        }
+        *dst = '\0';
+
+        LLVMValueRef val = LLVMBuildGlobalStringPtr(c->builder, out, "str_lit");
+        free(out);
+        return (struct codegen_val) {.value = val, .type = LEX_STR_TYPE};
+    }
 
     free(buffer);
     return codegen_err(c, token, "unsupported literal token :(");
@@ -206,6 +344,7 @@ bool codegen_module(struct ast_node_list *stmt_list, const char *file_name) {
         .i32_fmt = NULL,
         .i64_fmt = NULL,
         .f64_fmt = NULL,
+        .str_fmt = NULL,
     };
     
     // llvm func

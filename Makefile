@@ -4,11 +4,11 @@ LLVM_CONFIG ?= llvm-config
 TARGET := elkc
 OUT_DIR ?= bin
 
-SRCS := src/main.c src/lex.c src/ast.c src/parse.c src/codegen.c
+SRCS := $(wildcard src/*.c)
 OBJS := $(SRCS:.c=.o)
 DEPS := $(OBJS:.o=.d)
 
-CFLAGS := -std=c17 -g -Wall -Wextra -MMD -MP $(shell $(LLVM_CONFIG) --cflags)
+CFLAGS := -std=c17 -O3 -g -Wall -Wextra -MMD -MP $(shell $(LLVM_CONFIG) --cflags)
 LDFLAGS := $(shell $(LLVM_CONFIG) --ldflags)
 LDLIBS := $(shell $(LLVM_CONFIG) --libs core analysis --system-libs)
 
