@@ -226,7 +226,7 @@ void dump_token_list(const struct lex_token_list *token_list) {
     printf("lex_token_list: \n");
     for (size_t i = 0; i < token_list->length; i++) {
         struct lex_token cur_token = token_list->list[i];
-        printf("[ %s | %8.*s | %8d ]\n", lex_type_to_str(cur_token.type), (int) (cur_token.length), cur_token.start, cur_token.line);
+        printf("[ %15s | %15.*s | %15d ]\n", lex_type_to_str(cur_token.type), (int) (cur_token.length), cur_token.start, cur_token.line);
     }
 }
 

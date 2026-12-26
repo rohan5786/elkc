@@ -3,6 +3,7 @@
 
 #include <llvm-c/Core.h>
 #include "ast.h"
+#include "table.h"
 
 #include <stdbool.h>
 
@@ -18,6 +19,7 @@ struct codegen {
     LLVMBuilderRef builder;
     LLVMModuleRef module;
     bool had_error;
+    struct var_table *scope;
     // printf stuff added later (don't cheat)
     LLVMValueRef printf_func;
     LLVMTypeRef printf_type;

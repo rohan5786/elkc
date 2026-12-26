@@ -16,6 +16,7 @@
 enum ast_kind {
   AST_EXPR,
   AST_LEAF,
+  AST_VAR_DECL,
   // doesn't work :(
   // AST_INT_LIT,
   // AST_FLOAT_LIT,
@@ -54,5 +55,8 @@ void free_ast_node(struct ast_node* node);
 void free_ast_list(struct ast_node_list* list);
 
 void dump_ast_node_list(struct ast_node_list* list);
+
+// DEBUG
+void print_ast_node(const struct ast_node* node, int depth);
 
 #endif

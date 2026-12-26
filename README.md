@@ -78,6 +78,7 @@ primary        -> INT | FLOAT | STRING | "(" expression ")"
 | any other operator on `str` | error |
 | unary `+` / `-` | numeric types only |
 | output | (*temporary*) every expression statement prints its value (to-remove when `print` is defined) |
+| assignment | assignment naturally converts literals to match variable type |
 
 ### error recovery
 

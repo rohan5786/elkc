@@ -94,7 +94,7 @@ static struct ast_node *parse_primary(struct parser *p) {
     }
 
     // numbers + str support
-    if (cur_token->type == LEX_INT || cur_token->type == LEX_FLOAT || cur_token->type == LEX_STR_LIT) {
+    if (cur_token->type == LEX_INT || cur_token->type == LEX_FLOAT || cur_token->type == LEX_STR_LIT || cur_token->type == LEX_IDENTIFIER) {
         if (!reached_end(p)) p->pos++;
         return make_ast_node(AST_LEAF, cur_token);
     }
@@ -189,22 +189,71 @@ static struct ast_node *parse_expression(struct parser *p) {
     return parse_additive(p);
 }
 
-static struct ast_node *parse_statement(struct parser *p) {
-    struct ast_node *expr = parse_expression(p);
+static struct ast_node *var_declaration(struct parser *p) {
+    const struct lex_token *var_type = &p->list->list[p->pos++];
+
+    // i think NULL works? since its value isn't being accessed only its children
+    struct ast_node *node = make_ast_node(AST_VAR_DECL, NULL); 
+
+    // so, the order of intake is <type> <name> [equals, omited] <value>
+    // ==> the ast_node_list order is <type> <name> <value> nodes
+
+    struct ast_node *var_type_node = make_ast_node(AST_LEAF, var_type);
+    add_ast_child(node, var_type_node);
+
+    const struct lex_token *var_name = peek_token(p);
+    if (!match_lex_type(p, LEX_IDENTIFIER)) {
+        err_msg(p, var_name, "expected identifier");
+        return NULL;
+    }
     
-    if (expr == NULL) {
+    struct ast_node *var_name_node = make_ast_node(AST_LEAF, var_name);
+    add_ast_child(node, var_name_node);
+
+    if (!match_lex_type(p, LEX_EQUAL)) {
+        err_msg(p, peek_token(p), "expected '=' for assignment");
+        return NULL;
+    }
+    struct ast_node *var_val_node = parse_expression(p); // rhs
+    if (var_val_node == NULL) {
         err_msg(p, peek_token(p), "couldn't parse expression");
+        return NULL;
+    }
+    add_ast_child(node, var_val_node);
+
+    return node;
+}
+
+// [30, 36]
+static bool is_type(enum lex_type type) { return type >= LEX_I8 && type <= LEX_STR_TYPE; }
+
+static struct ast_node *parse_statement(struct parser *p) {
+    // var decl is the new first!
+    struct ast_node *stmt;
+    const struct lex_token *first_token = peek_token(p);
+    if (is_type(peek_token(p)->type)) {
+        // // DEBUG
+        // printf("parse_statement(...): a statement is entering var_decl\n");
+
+        stmt = var_declaration(p);
+    }
+    else {
+        stmt = parse_expression(p);
+    }
+
+    if (stmt == NULL) {
+        err_msg(p, first_token, "couldn't parse statement");
         return NULL;
     }
 
     // equivalent of 'finish(...)'
     if (!match_lex_type(p, LEX_SEMICOLON)) {
         err_msg(p, peek_token(p), "expected ';'");
-        free_ast_node(expr);
+        free_ast_node(stmt);
         return NULL;
     }
 
-    return expr;
+    return stmt;
 }
 
 struct ast_node_list *parse(const struct lex_token_list *token_list) {
@@ -215,15 +264,9 @@ struct ast_node_list *parse(const struct lex_token_list *token_list) {
     };
     struct ast_node_list *node_list = create_ast_node_list();
     
-    // embarassing
-    // struct ast_node_list node_list = {
-    //     .list = NULL,
-    //     .length = 0,
-    //     .capacity = 0,
-    // };
-
     while (!reached_end(&p)) {
         struct ast_node *statement = parse_statement(&p);
+
         if (!statement) {
             panic_mode_recovery(&p);
             continue;

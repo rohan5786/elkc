@@ -62,6 +62,7 @@ int main(int argc, char *argv[]) {
             dump_token_list(&token_list);
             printf("\n\n");
 
+
             // dump ast node list second
             struct ast_node_list *ast = parse(&token_list);
 
@@ -69,7 +70,6 @@ int main(int argc, char *argv[]) {
                 free_ast_list(ast);
                 free_token_list(&token_list);
                 free((void *) source);
-
                 return 1;
             }
 

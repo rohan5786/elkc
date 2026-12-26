@@ -2,6 +2,8 @@
 
 #include "lex.h"
 #include "ast.h"
+#include "table.h"
+#include "variable.h"
 
 #include <llvm-c/Core.h>
 #include <llvm-c/Analysis.h>
@@ -20,6 +22,54 @@ static struct codegen_val codegen_err(struct codegen *c, const struct lex_token 
     else
         fprintf(stderr, "codegen err: %s\n", msg);
     return (struct codegen_val) {.value = NULL, .type = LEX_ERROR};
+}
+
+// alloca helper
+static LLVMValueRef create_entry_block_alloca(LLVMContextRef ctx, LLVMValueRef func, LLVMTypeRef type, const char *name, int length) {
+    LLVMBuilderRef tmp_builder = LLVMCreateBuilderInContext(ctx);
+    LLVMBasicBlockRef entry = LLVMGetEntryBasicBlock(func);
+    LLVMValueRef first_instruction = LLVMGetFirstInstruction(entry);
+
+    if (first_instruction)
+        LLVMPositionBuilderBefore(tmp_builder, first_instruction);
+    else
+        LLVMPositionBuilderAtEnd(tmp_builder, entry);
+
+    char *used_name = malloc((size_t)(length + 1));
+    if (used_name == NULL) {
+        LLVMDisposeBuilder(tmp_builder);
+        return NULL;
+    }
+    memcpy(used_name, name, (size_t)length);
+    used_name[length] = '\0';
+
+    LLVMValueRef alloca_ptr = LLVMBuildAlloca(tmp_builder, type, used_name);
+    LLVMDisposeBuilder(tmp_builder);
+    free(used_name);
+    return alloca_ptr;
+}
+
+// err msging helper. for vartypes only
+static const char *lex_type_to_str(enum lex_type type) {
+    switch (type) {
+        case LEX_I8:
+            return "i8";
+        case LEX_I16:
+            return "i16";
+        case LEX_I32:
+            return "i32";
+        case LEX_I64:
+            return "i64";
+        case LEX_F32:
+            return "f32";
+        case LEX_F64:
+            return "f64";
+        case LEX_STR_TYPE:
+        case LEX_STR_LIT:
+            return "str";
+        default:
+            return "unknown type";
+    }
 }
 
 // printf helpers
@@ -159,6 +209,96 @@ static LLVMValueRef emit_str_concat(struct codegen *c, LLVMValueRef left_str, LL
     return buffer;
 }
 
+// type conv
+static bool is_int_type(enum lex_type t)   { return t == LEX_I8 || t == LEX_I16 || t == LEX_I32 || t == LEX_I64; }
+static bool is_float_type(enum lex_type t) { return t == LEX_F32 || t == LEX_F64; }
+
+static int type_rank(enum lex_type t) {
+    switch (t) {
+        case LEX_I8: 
+            return 1;
+        case LEX_I16: 
+            return 2;
+        case LEX_I32: 
+            return 3; 
+        case LEX_I64: 
+            return 4;
+        case LEX_F32: 
+            return 5; 
+        case LEX_F64: 
+            return 6;
+        default: 
+            return 0; // str, errors, ...
+    }
+}
+static unsigned int_bits(enum lex_type t) { return t == LEX_I8 ? 8 : t == LEX_I16 ? 16 : t == LEX_I32 ? 32 : 64; }
+
+// does this compile-time integer constant fit in type t?
+static bool const_int_fits(LLVMValueRef v, enum lex_type t) {
+    unsigned bits = int_bits(t);
+    if (bits >= 64) return true;
+    long long x = LLVMConstIntGetSExtValue(v);
+    return x >= -(1LL << (bits - 1)) && x <= (1LL << (bits - 1)) - 1;
+}
+
+static struct codegen_val codegen_convert(struct codegen *c, struct codegen_val v, enum lex_type target, const struct lex_token *where, bool explicit_cast) {
+    if (v.type == LEX_STR_LIT) v.type = LEX_STR_TYPE; // one tag for "is it type 'str'?"
+    if (v.type == target) return v;
+    if (type_rank(v.type) == 0 || type_rank(target) == 0)
+        return codegen_err(c, where, "cannot convert between str and numeric types");
+
+    LLVMTypeRef to = lex_type_to_llvm_type(c, target);
+    bool widening = type_rank(target) > type_rank(v.type);
+
+    if (!widening && !explicit_cast) {
+        bool const_ok = (
+            is_int_type(v.type) && 
+            is_int_type(target) && 
+            LLVMIsAConstantInt(v.value) && 
+            const_int_fits(v.value, target)) || 
+            (v.type == LEX_F64 && target == LEX_F32 && LLVMIsAConstantFP(v.value)
+        );
+        if (!const_ok) {
+            if (is_int_type(v.type) && is_int_type(target) && LLVMIsAConstantInt(v.value))
+                return codegen_err(c, where, "constant does not fit in the target integer type");
+            return codegen_err(c, where, "implicit narrowing conversion; an explicit cast is required");
+        }
+    }
+
+    LLVMValueRef res_val;
+    if (is_int_type(v.type) && is_int_type(target)) {
+        res_val = widening ? LLVMBuildSExt(c->builder, v.value, to, "sext") : LLVMBuildTrunc(c->builder, v.value, to, "trunc");
+    }
+    // int -> float
+    else if (is_int_type(v.type)) {
+        res_val = LLVMBuildSIToFP(c->builder, v.value, to, "sitofp");
+    }
+    // float -> float
+    else if (is_float_type(target)) {
+        res_val = widening ? LLVMBuildFPExt(c->builder, v.value, to, "fpext") : LLVMBuildFPTrunc(c->builder, v.value, to, "fptrunc");
+    }
+    // float -> int
+    else {                              
+        res_val = LLVMBuildFPToSI(c->builder, v.value, to, "fptosi");
+    }
+    return (struct codegen_val) {.value = res_val, .type = target};
+}
+
+static enum lex_type common_type(struct codegen_val l, struct codegen_val r) {
+    if (l.type == LEX_STR_LIT) l.type = LEX_STR_TYPE;
+    if (r.type == LEX_STR_LIT) r.type = LEX_STR_TYPE;
+    if (l.type == r.type) return l.type;
+    if (is_int_type(l.type) && is_int_type(r.type)) {
+        if (LLVMIsAConstantInt(r.value) && !LLVMIsAConstantInt(l.value) && const_int_fits(r.value, l.type)) return l.type;
+        if (LLVMIsAConstantInt(l.value) && !LLVMIsAConstantInt(r.value) && const_int_fits(l.value, r.type)) return r.type;
+    }
+    if (is_float_type(l.type) && is_float_type(r.type)) {
+        if (LLVMIsAConstantFP(r.value) && !LLVMIsAConstantFP(l.value)) return l.type;
+        if (LLVMIsAConstantFP(l.value) && !LLVMIsAConstantFP(r.value)) return r.type;
+    }
+    return type_rank(l.type) >= type_rank(r.type) ? l.type : r.type; // otherwise the wider one wins
+}
+
 // forward decl
 static struct codegen_val codegen_node(struct codegen *c, struct ast_node *root_node);
 static struct codegen_val codegen_expr_node(struct codegen *c, struct ast_node *node) {
@@ -171,6 +311,7 @@ static struct codegen_val codegen_expr_node(struct codegen *c, struct ast_node *
     // unary
     if (node->children->length == 1) {
         struct codegen_val operand = codegen_node(c, &node->children->list[0]);        
+
         if (operand.value == NULL)
             return operand;
         
@@ -197,6 +338,16 @@ static struct codegen_val codegen_expr_node(struct codegen *c, struct ast_node *
         if (left_val.value == NULL) 
             return left_val;
         struct codegen_val right_val = codegen_node(c, &node->children->list[1]);
+        if (right_val.value == NULL)
+            return right_val;
+        
+        // conversions
+        enum lex_type common = common_type(left_val, right_val);
+        left_val = codegen_convert(c, left_val, common, node->value, false);
+        if (left_val.value == NULL)
+            return left_val;
+
+        right_val = codegen_convert(c, right_val, common, node->value, false);
         if (right_val.value == NULL)
             return right_val;
         
@@ -314,20 +465,108 @@ static struct codegen_val codegen_build_literal(struct codegen *c, struct ast_no
         free(out);
         return (struct codegen_val) {.value = val, .type = LEX_STR_TYPE};
     }
-
+    if (token->type == LEX_IDENTIFIER) {
+        free(buffer);
+        struct var_entry *var = lookup_table(c->scope, token->start, (int) token->length, true);
+        if (var == NULL)
+            return codegen_err(c, token, "variable undefined in this scope");
+        LLVMValueRef val = var_read(c, c->scope, token->start, token->length);
+        if (val == NULL)
+            return codegen_err(c, token, "failed to load variable");
+        return (struct codegen_val) {.value = val, .type = var->type};
+    }
+    
     free(buffer);
     return codegen_err(c, token, "unsupported literal token :(");
+}
+
+// [0] = <type>; [1] = <name>; [2] = <val>
+static struct codegen_val codegen_var_decl(struct codegen *c, struct ast_node *node) {
+    if (node->children == NULL || node->children->length < 3)
+        return codegen_err(c, node->value, "incorrectly formed codegen node");
+
+    const struct lex_token *var_type = node->children->list[0].value;
+    const struct lex_token *var_name = node->children->list[1].value;
+    if (var_type == NULL || var_name == NULL || var_name->start == NULL)
+        return codegen_err(c, node->value, "missing variable type or name");
+
+    struct codegen_val var_val = codegen_node(c, &node->children->list[2]);
+    if (var_val.value == NULL || c->had_error)
+        return var_val;
+    
+    // conversions
+    var_val = codegen_convert(c, var_val, var_type->type, var_name, false);
+    if (var_val.value == NULL)
+        return var_val;
+
+    LLVMTypeRef alloca_type = lex_type_to_llvm_type(c, var_type->type);
+    if (alloca_type == NULL)
+        return codegen_err(c, var_type, "unsupported variable type");
+
+    LLVMValueRef current_func = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c->builder));
+    LLVMValueRef alloca_ptr = create_entry_block_alloca(
+        c->ctx, current_func, alloca_type, var_name->start, (int)var_name->length
+    );
+    if (alloca_ptr == NULL)
+        return codegen_err(c, var_name, "malloc failure creating alloca name");
+
+    // // does var val match? today I learned about snprintf
+    // if (var_val.type != var_type->type) {
+    //     const char *lhs_type = lex_type_to_str(var_type->type);
+    //     const char *rhs_type = lex_type_to_str(var_val.type);
+
+    //     const char *format_str = "type '%s' cannot be assigned to variable of type '%s'";
+    //     size_t len = snprintf(NULL, 0, format_str, rhs_type, lhs_type);
+    //     char *out = malloc(len + 1);
+    //     if (out != NULL)
+    //         snprintf(out, len + 1, format_str, rhs_type, lhs_type);
+
+    //     c->had_error = true;
+    //     return codegen_err(c, var_name, out);
+    // }
+    
+    int var_decl_exit = var_decl(
+        c,
+        alloca_ptr,
+        c->scope,
+        var_name->start,
+        (int) var_name->length,
+        var_type->type,
+        var_val.value
+    );
+
+    if (var_decl_exit < 0)
+        return codegen_err(c, var_name, "variable table full");
+    if (var_decl_exit > 0) {
+        // err msg already printed in variable.c
+        c->had_error = true;
+        return (struct codegen_val) {.value = NULL, .type = LEX_ERROR};
+    }
+
+    LLVMValueRef read_val = var_read(c, c->scope, var_name->start, (int)var_name->length);
+    if (read_val == NULL) {
+        c->had_error = true;
+        return (struct codegen_val) {.value = NULL, .type = LEX_ERROR};
+    }
+
+    return (struct codegen_val) {.value = read_val, .type = var_type->type};
 }
 
 // this should switch based on the various ast_node root types.
 // for example, consider AST_FUNC vs. AST_IF vs. AST_REP vs. ...
 // note that AST_EXPR consider binary and unary cases, thus it does it inherently
 static struct codegen_val codegen_node(struct codegen *c, struct ast_node *root_node) {
+    // // DEBUG
+    // print_ast_node((const struct ast_node *) root_node, 0);
+    // printf("\n");
+
     switch (root_node->kind) {
         case AST_EXPR:
             return codegen_expr_node(c, root_node);
         case AST_LEAF:
             return codegen_build_literal(c, root_node);
+        case AST_VAR_DECL:
+            return codegen_var_decl(c, root_node);
     }
     return codegen_err(c, root_node->value, "unknown AST node kind");
 }
@@ -339,6 +578,7 @@ bool codegen_module(struct ast_node_list *stmt_list, const char *file_name) {
         .builder = LLVMCreateBuilderInContext(context),
         .module = LLVMModuleCreateWithNameInContext(file_name, context),
         .had_error = false,
+        .scope = init_table(NULL),
         .printf_func = NULL,
         .printf_type = NULL,
         .i32_fmt = NULL,
@@ -360,6 +600,9 @@ bool codegen_module(struct ast_node_list *stmt_list, const char *file_name) {
     so the code will simply output whatever is run globally.
     */
     for (size_t i = 0; i < stmt_list->length; i++) {
+        // // DEBUG
+        // printf("codegen_module(...): statement %d reached\n", (int) i);
+
         struct codegen_val stmt_val = codegen_node(&c, &stmt_list->list[i]);
         if (stmt_val.value == NULL || c.had_error)
             break;
@@ -386,6 +629,8 @@ bool codegen_module(struct ast_node_list *stmt_list, const char *file_name) {
     LLVMDisposeBuilder(c.builder);
     LLVMDisposeModule(c.module);
     LLVMContextDispose(c.ctx);
+
+    free_total_scope(c.scope);
 
     return ok;
 }
