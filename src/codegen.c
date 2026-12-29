@@ -4,6 +4,7 @@
 #include "ast.h"
 #include "table.h"
 #include "variable.h"
+#include "func.h"
 
 #include <llvm-c/Core.h>
 #include <llvm-c/Analysis.h>
@@ -318,12 +319,16 @@ static struct codegen_val codegen_expr_node(struct codegen *c, struct ast_node *
         if (operator == LEX_PLUS) {
             if (operand.type == LEX_STR_LIT || operand.type == LEX_STR_TYPE)
                 return codegen_err(c, node->value, "cannot apply unary operator '+' to type str");
+            if (operand.type == LEX_VOID)
+                return codegen_err(c, node->value, "cannot apply unary operator '+' to void");
             return operand;
         }
         if (operator == LEX_MINUS) {
             // str case
             if (operand.type == LEX_STR_LIT || operand.type == LEX_STR_TYPE)
                 return codegen_err(c, node->value, "cannot apply unary operator '-' to type str");
+            if (operand.type == LEX_VOID)
+                return codegen_err(c, node->value, "cannot apply unary operator '-' to void");
 
             LLVMValueRef res_val = (operand.type == LEX_F32 || operand.type == LEX_F64) 
                 ? LLVMBuildFNeg(c->builder, operand.value, "fnegtmp")
@@ -428,7 +433,6 @@ static struct codegen_val codegen_build_literal(struct codegen *c, struct ast_no
         return (struct codegen_val) {.value = val, .type = LEX_F64};
     }
     // this will consider a literal and give out the type it is
-    // important: note: (soon) when vartable is implemented, ast should give str literals to the tree
     if (token->type == LEX_STR_LIT) {
         if (token->length < 2 || token->start[0] != '"' || token->start[token->length - 1] != '"')
             return codegen_err(c, token, "str literal malformed");
@@ -468,7 +472,7 @@ static struct codegen_val codegen_build_literal(struct codegen *c, struct ast_no
     if (token->type == LEX_IDENTIFIER) {
         free(buffer);
         struct var_entry *var = lookup_table(c->scope, token->start, (int) token->length, true);
-        if (var == NULL)
+        if (var == NULL || var->kind == TYPE_FUNC)
             return codegen_err(c, token, "variable undefined in this scope");
         LLVMValueRef val = var_read(c, c->scope, token->start, token->length);
         if (val == NULL)
@@ -552,14 +556,256 @@ static struct codegen_val codegen_var_decl(struct codegen *c, struct ast_node *n
     return (struct codegen_val) {.value = read_val, .type = var_type->type};
 }
 
+// func decl helper
+static struct codegen_val func_cleanup(struct codegen *c, struct var_table *prev_scope, enum lex_type prev_ret_type, LLVMBasicBlockRef prev_bb) {
+    free_scope(c->scope);
+    c->scope = prev_scope;
+    c->current_ret_type = prev_ret_type;
+    LLVMPositionBuilderAtEnd(c->builder, prev_bb);
+    return (struct codegen_val) {.value = NULL, .type = (c->had_error ? LEX_ERROR : LEX_VOID)};
+}
+
+static struct codegen_val codegen_var_read(struct codegen *c, struct ast_node *node) {
+    const struct lex_token *name = node->value;
+    if (name == NULL || name->start == NULL)
+        return codegen_err(c, name, "missing variable identifier token");
+    
+    struct var_entry *var = lookup_table(c->scope, name->start, name->length, true);
+    if (var == NULL || var->kind != TYPE_VAR)
+        return codegen_err(c, name, "variable undefined in this scope");
+
+    LLVMValueRef var_val = var_read(c, c->scope, name->start, name->length);
+    if (var_val == NULL)
+        return codegen_err(c, name, "failure in loading variable");
+
+    return (struct codegen_val) {.value = var_val, .type = var->type};
+}
+
+// [0] = <ret_type>; [1] = <name>; [2] = <params_node>; [3] = <value>
+static struct codegen_val codegen_func_decl(struct codegen *c, struct ast_node *node) {
+    if (node->children == NULL || node->children->length != 4)
+        return codegen_err(c, node->value, "incorrectly formed codegen function node");
+
+    const struct lex_token *ret_token = node->children->list[0].value;
+    const struct lex_token *name = node->children->list[1].value;
+    struct ast_node *params_node = &node->children->list[2];
+    struct ast_node *value_node = &node->children->list[3];
+    
+    // err  
+    if (name == NULL || name->start == NULL)
+        return codegen_err(c, node->value, "missing function name");
+    if (ret_token == NULL || lex_type_to_llvm_type(c, ret_token->type) == NULL)
+        return codegen_err(c, node->value, "missing valid function return type");
+    // powerful line
+    // if (c->scope->parent_scope == NULL)
+    //     return codegen_err(c, node->value, "cannot declare function inside of another function");
+
+    // each is a <type> <identifier>, so 2 node per param for less children checks
+    size_t param_count_raw = params_node->children == NULL ? 0 : params_node->children->length;
+    if (param_count_raw % 2 != 0)
+        return codegen_err(c, name, "incorrectly formed parameter list");
+    size_t param_count = param_count_raw / 2;
+
+
+    enum lex_type *param_types = NULL;
+    if (param_count > 0) {
+        param_types = malloc(param_count * sizeof(enum lex_type));
+        if (param_types == NULL)
+            return codegen_err(c, name, "failure in malloc in creating parameter list");
+    }
+
+    for (size_t i = 0; i < param_count; i++) {
+        const struct lex_token *p_type = params_node->children->list[2 * i].value;
+        const struct lex_token *p_name = params_node->children->list[2 * i + 1].value;
+        // err
+        if (p_type == NULL || p_type->start == NULL || p_name == NULL || p_name->start == NULL) {
+            free(param_types);
+            return codegen_err(c, name, "incorrectly formed parameter declaration");
+        }
+        if (p_type->type == LEX_VOID || lex_type_to_llvm_type(c, p_type->type) == NULL) {
+            free(param_types);
+            return codegen_err(c, name, "invalid paramater type");
+        }
+        param_types[i] = p_type->type;
+    }
+
+    // perform func_decl
+    int exit_func_decl = func_decl(
+        c, c->scope, ret_token->type, param_types, param_count, name->start, name->length
+    );
+    // redecl err already prints msg
+    if (exit_func_decl != 0) {
+        free(param_types);
+        if (exit_func_decl < 0)
+            return codegen_err(c, name, "symbol table full");
+        c->had_error = true;
+        return (struct codegen_val) {.value = NULL, .type = LEX_ERROR};
+    }
+
+    // IMPORTANT: save prev states and evaluate the function body
+    struct var_entry *func_entry = lookup_table(c->scope, name->start, name->length, false);
+    // check if it's in the scope; kind of useless but sanity...
+    if (func_entry == NULL || func_entry->kind != TYPE_FUNC)
+        return codegen_err(c, name, "compiler err: declared function missing from current scope");
+    
+    LLVMValueRef llvm_func = func_entry->func.llvm_func;
+    
+    // save current state; bb = basic block
+    LLVMBasicBlockRef cur_bb = LLVMGetInsertBlock(c->builder);
+    struct var_table *cur_scope = c->scope;
+    enum lex_type cur_ret_type = c->current_ret_type;
+
+    // enter function
+    c->scope = init_table(cur_scope);
+    c->current_ret_type = ret_token->type; // or func_entry->type
+
+    LLVMBasicBlockRef func_entry_bb = LLVMAppendBasicBlockInContext(c->ctx, llvm_func, "funcentry");
+    LLVMPositionBuilderAtEnd(c->builder, func_entry_bb);
+
+    // alloc, store params
+    for (size_t i = 0; i < param_count; i++) {
+        const struct lex_token *p_type = params_node->children->list[2 * i].value;
+        const struct lex_token *p_name = params_node->children->list[2 * i + 1].value;
+
+        LLVMValueRef llvm_param = LLVMGetParam(llvm_func, i);
+        LLVMTypeRef alloca_type = lex_type_to_llvm_type(c, p_type->type);
+        LLVMValueRef alloca_ptr = create_entry_block_alloca(
+            c->ctx, llvm_func, alloca_type, p_name->start, (int) p_name->length
+        );
+        if (alloca_ptr == NULL) {
+            codegen_err(c, name, "failure in malloc in creating parameter alloca");
+            return func_cleanup(c, cur_scope, cur_ret_type, cur_bb);
+        }
+
+        // var decl stuff
+        int var_decl_exit = var_decl(
+            c, alloca_ptr, c->scope, p_name->start, p_name->length, p_type->type, llvm_param
+        );
+        // err msg also handled for redecl err !
+        if (var_decl_exit != 0) {
+            if (var_decl_exit < 0)
+                codegen_err(c, name, "variable (symbol) table full");
+            else
+                c->had_error = true;
+            return func_cleanup(c, cur_scope, cur_ret_type, cur_bb);
+        }
+    }
+
+    // now go through the function
+    if (value_node->children != NULL) {
+        for (size_t i = 0; i < value_node->children->length; i++) {
+            struct ast_node *stmt_node = &value_node->children->list[i];
+
+            // if reached 'terminator instruction' at current spot, or 'ret stmt': skip
+            // use getinsertblock at the builder pos
+            if (LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(c->builder)) != NULL) {
+                fprintf(stderr, "[line %d] compiler warning: statement with no effect\n", stmt_node->value->line); // warn?
+                break;
+            }
+            
+            struct codegen_val stmt_val = codegen_node(c, stmt_node);
+            if (c->had_error || (stmt_val.value == NULL && stmt_val.type != LEX_VOID))
+                return func_cleanup(c, cur_scope, cur_ret_type, cur_bb);
+        }
+    }
+
+    // check ret
+    if (LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(c->builder)) == NULL) {
+        if (ret_token->type == LEX_VOID)
+            LLVMBuildRetVoid(c->builder);
+        else {
+            codegen_err(c, name, "non-void function fails to return a value");
+            return func_cleanup(c, cur_scope, cur_ret_type, cur_bb);
+        }
+    }
+
+    return func_cleanup(c, cur_scope, cur_ret_type, cur_bb);
+}
+
+// node->value = <name>; node->children = <params> (or NULL)
+static struct codegen_val codegen_func_call(struct codegen *c, struct ast_node *node) {
+    const struct lex_token *name = node->value;
+    if (name == NULL || name->start == NULL)
+        return codegen_err(c, name, "missing function name in call");
+
+    struct var_entry *func = lookup_table(c->scope, name->start, (int) name->length, true);
+    if (func == NULL || func->kind != TYPE_FUNC)
+        return codegen_err(c, name, "function undefined in this scope");
+    
+    size_t param_count = node->children == NULL ? 0 : node->children->length;
+    if (param_count != func->func.count)
+        return codegen_err(c, name, "incorrect parameter count in function call");
+    
+    LLVMValueRef *llvm_params = NULL;
+    if (param_count > 0) {
+        llvm_params = malloc(param_count * sizeof(LLVMValueRef));
+        if (llvm_params == NULL)
+            return codegen_err(c, name, "failure in malloc in creating parameter list");
+    }
+    
+    for (size_t i = 0; i < param_count; i++) {
+        struct ast_node *param_node = &node->children->list[i];
+        struct codegen_val param_val = codegen_node(c, param_node);
+        if (param_val.type == LEX_VOID) {
+            free(llvm_params);
+            return codegen_err(c, name, "cannot pass void expression as function argument");
+        }
+        // err
+        if (param_val.value == NULL || c->had_error) {
+            free(llvm_params);
+            return (struct codegen_val) {.value = NULL, .type = LEX_ERROR};
+        }
+
+        param_val = codegen_convert(c, param_val, func->func.params[i], param_node->value, false);
+        if (param_val.value == NULL) {
+            free(llvm_params);
+            return param_val; // going to have .value = NULL & err checked
+        }
+        llvm_params[i] = param_val.value;
+    }
+
+    struct codegen_val res_val = {.value = NULL, .type = LEX_ERROR};
+    int exit_func_call = func_call(c, c->scope, llvm_params, param_count, name->start, name->length, &res_val);
+    free(llvm_params); // can finally do
+    if (exit_func_call != 0) {
+        c->had_error = true;
+        return (struct codegen_val) {.value = NULL, .type = LEX_ERROR}; // msg alr printed
+    }
+    return res_val;
+}
+
+static struct codegen_val codegen_ret(struct codegen *c, struct ast_node *node) {
+    if (c->current_ret_type == LEX_ERROR)
+        return codegen_err(c, node->value, "return statement outside of function");
+
+    size_t n = node->children ? node->children->length : 0;
+    if (c->current_ret_type == LEX_VOID) {
+        if (n > 0)
+            return codegen_err(c, node->value, "void function cannot return a value");
+        LLVMBuildRetVoid(c->builder);
+        return (struct codegen_val) { .value = NULL, .type = LEX_VOID };
+    }
+
+    if (n != 1)
+        return codegen_err(c, node->value, "non-void function must return a value");
+
+    struct codegen_val ret_val = codegen_node(c, &node->children->list[0]);
+    if (ret_val.type == LEX_VOID)
+        return codegen_err(c, node->value, "cannot return void expression from non-void function");
+    if (ret_val.value == NULL || c->had_error)
+        return ret_val;
+
+    ret_val = codegen_convert(c, ret_val, c->current_ret_type, node->value, false);
+    if (ret_val.value == NULL)
+        return ret_val;
+
+    LLVMBuildRet(c->builder, ret_val.value);
+    return (struct codegen_val) { .value = NULL, .type = LEX_VOID };
+}
 // this should switch based on the various ast_node root types.
 // for example, consider AST_FUNC vs. AST_IF vs. AST_REP vs. ...
 // note that AST_EXPR consider binary and unary cases, thus it does it inherently
 static struct codegen_val codegen_node(struct codegen *c, struct ast_node *root_node) {
-    // // DEBUG
-    // print_ast_node((const struct ast_node *) root_node, 0);
-    // printf("\n");
-
     switch (root_node->kind) {
         case AST_EXPR:
             return codegen_expr_node(c, root_node);
@@ -567,6 +813,14 @@ static struct codegen_val codegen_node(struct codegen *c, struct ast_node *root_
             return codegen_build_literal(c, root_node);
         case AST_VAR_DECL:
             return codegen_var_decl(c, root_node);
+        // case AST_VAR_READ:
+        //     return codegen_var_read(c, root_node);
+        case AST_FUNC_DECL:
+            return codegen_func_decl(c, root_node);
+        case AST_FUNC_CALL:
+            return codegen_func_call(c, root_node);
+        case AST_RET:
+            return codegen_ret(c, root_node);
     }
     return codegen_err(c, root_node->value, "unknown AST node kind");
 }
@@ -579,6 +833,7 @@ bool codegen_module(struct ast_node_list *stmt_list, const char *file_name) {
         .module = LLVMModuleCreateWithNameInContext(file_name, context),
         .had_error = false,
         .scope = init_table(NULL),
+        .current_ret_type = LEX_ERROR, // nothing to ret at top
         .printf_func = NULL,
         .printf_type = NULL,
         .i32_fmt = NULL,
@@ -600,13 +855,15 @@ bool codegen_module(struct ast_node_list *stmt_list, const char *file_name) {
     so the code will simply output whatever is run globally.
     */
     for (size_t i = 0; i < stmt_list->length; i++) {
-        // // DEBUG
-        // printf("codegen_module(...): statement %d reached\n", (int) i);
-
-        struct codegen_val stmt_val = codegen_node(&c, &stmt_list->list[i]);
-        if (stmt_val.value == NULL || c.had_error)
+        struct ast_node *stmt_node = &stmt_list->list[i];
+        struct codegen_val stmt_val = codegen_node(&c, stmt_node);
+        if ((stmt_val.type != LEX_VOID && stmt_val.value == NULL) || c.had_error)
             break;
-        emit_print(&c, stmt_val);
+        
+        // print
+        const bool print_ok = (stmt_node->kind == AST_EXPR || stmt_node->kind == AST_FUNC_CALL || stmt_node->kind == AST_LEAF);
+        if (stmt_val.type != LEX_VOID && print_ok)
+            emit_print(&c, stmt_val);
     }
 
     LLVMBuildRet(c.builder, LLVMConstInt(i32_type, 0, 0)); // 0 is for a successful run output

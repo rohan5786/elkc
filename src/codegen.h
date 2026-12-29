@@ -20,6 +20,7 @@ struct codegen {
     LLVMModuleRef module;
     bool had_error;
     struct var_table *scope;
+    enum lex_type current_ret_type;
     // printf stuff added later (don't cheat)
     LLVMValueRef printf_func;
     LLVMTypeRef printf_type;

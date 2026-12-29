@@ -71,6 +71,7 @@ static struct lex_token choose_identifier_token(const char *start_char, const ch
     if (is_keyword(start_char, len, "else")) return make_token(LEX_ELSE, start_char, cur_char, current_ptr, line);
     if (is_keyword(start_char, len, "rep"))  return make_token(LEX_REP, start_char, cur_char, current_ptr, line);
     if (is_keyword(start_char, len, "ret")) return make_token(LEX_RET, start_char, cur_char, current_ptr, line);
+    if (is_keyword(start_char, len, "void")) return make_token(LEX_VOID, start_char, cur_char, current_ptr, line);
 
     if (is_keyword(start_char, len, "i8"))   return make_token(LEX_I8, start_char, cur_char, current_ptr, line);
     if (is_keyword(start_char, len, "i16"))  return make_token(LEX_I16, start_char, cur_char, current_ptr, line);
@@ -287,6 +288,7 @@ static const char *lex_type_to_str(enum lex_type type) {
         case LEX_INT: return "LEX_INT";
         case LEX_FLOAT: return "LEX_FLOAT";
 
+        case LEX_VOID: return "LEX_VOID";
         case LEX_RET: return "LEX_RET";
         case LEX_ERROR: return "LEX_ERROR";
         case LEX_EOF: return "LEX_EOF";

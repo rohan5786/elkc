@@ -40,6 +40,10 @@ static bool match_lex_type(struct parser *p, enum lex_type type) {
     return true;
 }
 
+static bool is_var_type(enum lex_type type) { return type >= LEX_I8 && type <= LEX_STR_TYPE; }
+static bool is_func_type(enum lex_type type) { return is_var_type(type) || type == LEX_VOID; }
+static struct ast_node *parse_statement(struct parser *p);
+
 static struct ast_node *binary_ast_node(const struct lex_token *operator, struct ast_node *left_node, struct ast_node *right_node) {
     struct ast_node *operator_node = make_ast_node(AST_EXPR, operator);
     add_ast_child(operator_node, left_node);
@@ -47,44 +51,80 @@ static struct ast_node *binary_ast_node(const struct lex_token *operator, struct
     return operator_node;
 }
 
-static void panic_mode_recovery(struct parser *p) {
-    if (!reached_end(p))
+static void panic_mode_recovery(struct parser *p, size_t stmt_start_index, const bool func_stop) {
+    if (func_stop && peek_token(p) != NULL && peek_token(p)->type == LEX_RIGHT_BRACE)
+        return;
+    
+    // iff didn't advance past stmt start token, skip first
+    if (p->pos == stmt_start_index && !reached_end(p))
         p->pos++;
     
     while (!reached_end(p)) {
         if (p->pos > 0 && p->list->list[p->pos - 1].type == LEX_SEMICOLON)
-            return;
-    
-        const struct lex_token *token = peek_token(p);
-        if (token == NULL) 
-            return;
+            break;
         
-        switch (token->type) {
+        const struct lex_token *cur = peek_token(p);
+        if (cur == NULL || is_func_type(cur->type))
+            return;
+        switch (cur->type) {
+            case LEX_RIGHT_BRACE:
+                if (func_stop) return;
             case LEX_IF:
+            case LEX_ELSE:
             case LEX_REP:
-            case LEX_RET:
-            case LEX_I8:
-            case LEX_I16:
-            case LEX_I32:
-            case LEX_I64:
-            case LEX_F32:
-            case LEX_F64:
-            case LEX_STR_TYPE:
                 return;
             default:
                 break;
         }
-
         p->pos++;
     }
+}
+
+// forward decl
+static struct ast_node *parse_expression(struct parser *p);
+
+// this is only called in parse_primary when p->pos is at the name
+static struct ast_node *parse_func_call(struct parser *p) {
+    struct ast_node *node = make_ast_node(AST_FUNC_CALL, &p->list->list[p->pos - 1]);
+    p->pos++; // past LEX_LEFT_PAREN which is lar checked
+
+    while (peek_token(p) != NULL && peek_token(p)->type != LEX_RIGHT_PAREN && peek_token(p)->type != LEX_EOF) {
+        struct ast_node *param = parse_expression(p);
+        if (param == NULL) {
+            free_ast_node(node);
+            return NULL;
+        }
+        add_ast_child(node, param);
+
+        const struct lex_token *next = peek_token(p);
+        if (next == NULL || next->type == LEX_RIGHT_PAREN || next->type == LEX_EOF)
+            break;
+        if (!match_lex_type(p, LEX_COMMA)) {
+            err_msg(p, next, "expected ',' or ')' in argument list");
+            free_ast_node(node);
+            return NULL;
+        }
+        next = peek_token(p);
+        if (next != NULL && next->type == LEX_RIGHT_PAREN) {
+            err_msg(p, next, "unexpected trailing ',' in argument list");
+            free_ast_node(node);
+            return NULL;
+        }   
+    }
+
+    if (!match_lex_type(p, LEX_RIGHT_PAREN)) {
+        err_msg(p, peek_token(p), "expected ')");
+        free_ast_node(node);
+        return NULL;
+    }
+
+    return node;
 }
 
 // descent
 // ok, so my thoughts on structure of descent are:
 // statement --> expression --> additive|multiplicative|unary|primary
 
-// forward decl
-static struct ast_node *parse_expression(struct parser *p);
 static struct ast_node *parse_primary(struct parser *p) {
     const struct lex_token *cur_token = peek_token(p);
 
@@ -94,9 +134,16 @@ static struct ast_node *parse_primary(struct parser *p) {
     }
 
     // numbers + str support
-    if (cur_token->type == LEX_INT || cur_token->type == LEX_FLOAT || cur_token->type == LEX_STR_LIT || cur_token->type == LEX_IDENTIFIER) {
+    if (cur_token->type == LEX_INT || cur_token->type == LEX_FLOAT || cur_token->type == LEX_STR_LIT) {
         if (!reached_end(p)) p->pos++;
         return make_ast_node(AST_LEAF, cur_token);
+    }
+    
+    if (cur_token->type == LEX_IDENTIFIER) {
+        if (!reached_end(p))
+            p->pos++;
+        const bool is_func = peek_token(p) != NULL && peek_token(p)->type == LEX_LEFT_PAREN;
+        return is_func ? parse_func_call(p) : make_ast_node(AST_LEAF, cur_token);
     }
 
     // parentheses
@@ -116,7 +163,7 @@ static struct ast_node *parse_primary(struct parser *p) {
         return inner_expr;
     }
 
-    err_msg(p, cur_token, "could not parse expression");
+    err_msg(p, cur_token, "couldn't parse expression");
     return NULL;
 }
 
@@ -203,7 +250,7 @@ static struct ast_node *var_declaration(struct parser *p) {
 
     const struct lex_token *var_name = peek_token(p);
     if (!match_lex_type(p, LEX_IDENTIFIER)) {
-        err_msg(p, var_name, "expected identifier");
+        err_msg(p, var_name, "expected variable identifier");
         return NULL;
     }
     
@@ -224,23 +271,169 @@ static struct ast_node *var_declaration(struct parser *p) {
     return node;
 }
 
-// [30, 36]
-static bool is_type(enum lex_type type) { return type >= LEX_I8 && type <= LEX_STR_TYPE; }
+// [0] = <ret_type>; [1] = <name>; [2] = <params_node>; [3] = <value>
+static struct ast_node *func_declaration(struct parser *p) {
+    const struct lex_token *ret_type = &p->list->list[p->pos++];
+
+    struct ast_node *node = make_ast_node(AST_FUNC_DECL, NULL);
+
+    struct ast_node *ret_type_node = make_ast_node(AST_LEAF, ret_type);
+    add_ast_child(node, ret_type_node);
+
+    const struct lex_token *func_name = peek_token(p);
+    if (!match_lex_type(p, LEX_IDENTIFIER)) {
+        err_msg(p, func_name, "expected function identifier");
+        free_ast_node(node);
+        return NULL;
+    }
+    struct ast_node *func_name_node = make_ast_node(AST_LEAF, func_name);
+    add_ast_child(node, func_name_node);
+
+    if (!match_lex_type(p, LEX_LEFT_PAREN)) {
+        err_msg(p, peek_token(p), "expected '('");
+        free_ast_node(node);
+        return NULL;
+    }
+    
+    // only AST_EXPR bc children are the only thing checked
+    struct ast_node *params_node = make_ast_node(AST_EXPR, NULL);
+    while (peek_token(p)->type != LEX_RIGHT_PAREN && peek_token(p)->type != LEX_EOF) {
+        const struct lex_token *p_type = peek_token(p);
+        if (!is_var_type(p_type->type)) {
+            err_msg(p, p_type, "invalid parameter type");
+            free_ast_node(params_node);
+            free_ast_node(node);
+            return NULL;
+        }
+        p->pos++; // consume type
+
+        const struct lex_token *p_name = peek_token(p);
+        if (!match_lex_type(p, LEX_IDENTIFIER)) {
+            err_msg(p, p_name, "expected parameter identifier");
+            free_ast_node(params_node);
+            free_ast_node(node);
+            return NULL;
+        }
+        
+        struct ast_node *p_type_node = make_ast_node(AST_LEAF, p_type);
+        struct ast_node *p_name_node = make_ast_node(AST_LEAF, p_name);
+        add_ast_child(params_node, p_type_node);
+        add_ast_child(params_node, p_name_node);
+
+        if (peek_token(p)->type == LEX_RIGHT_PAREN || peek_token(p)->type == LEX_EOF)
+            break;
+        
+        // comma
+        if (!match_lex_type(p, LEX_COMMA)) {
+            err_msg(p, peek_token(p), "expected ',' or ')' after parameter");
+            free_ast_node(params_node);
+            free_ast_node(node);
+            return NULL;
+        }
+        // having (<...>,) is fine, final trailing comma is ignored
+    }
+
+    if (peek_token(p)->type == LEX_EOF) {
+        err_msg(p, peek_token(p), "incomplete function parameter list declaration");
+        free_ast_node(params_node);
+        free_ast_node(node);
+        return NULL;
+    }
+    if (!match_lex_type(p, LEX_RIGHT_PAREN)) {
+        err_msg(p, peek_token(p), "expected ')'");
+        free_ast_node(params_node);
+        free_ast_node(node);
+        return NULL;
+    }
+    add_ast_child(node, params_node);
+
+    // func stmts
+    if (!match_lex_type(p, LEX_LEFT_BRACE)) {
+        err_msg(p, peek_token(p), "expected '{'");
+        free_ast_node(node);
+        return NULL;
+    }
+
+    struct ast_node *stmts_node = make_ast_node(AST_EXPR, NULL);
+    while (!reached_end(p) && peek_token(p)->type != LEX_RIGHT_BRACE) {
+        size_t stmt_start_index = p->pos;
+        struct ast_node *func_stmt = parse_statement(p);
+        if (func_stmt == NULL) {
+            // must stop at '{'
+            panic_mode_recovery(p, stmt_start_index, true);
+            continue;
+        }
+        
+        add_ast_child(stmts_node, func_stmt);
+    }
+
+    if (!match_lex_type(p, LEX_RIGHT_BRACE)) {
+        err_msg(p, peek_token(p), "expected '}'");
+        free_ast_node(stmts_node);
+        free_ast_node(node);
+        return NULL;
+    }
+    add_ast_child(node, stmts_node);
+
+    return node;
+}
+
+// min length: var [decl]: <var_type> <identifier> <equals> <literal> <s.c.>
+// so 6 with EOF
+static bool is_var_form(struct parser *p) {
+    // cannot be a var
+    if (p->pos + 5 >= p->list->length)
+        return false;
+    const bool var_type_ok = is_var_type(peek_token(p)->type);
+    const bool sequence_ok = p->list->list[p->pos + 1].type == LEX_IDENTIFIER && p->list->list[p->pos + 2].type == LEX_EQUAL;
+    return var_type_ok && sequence_ok;
+}
+
+// min lenght: func [decl]: <ret_type> <identifier> <left_paren> <right_paren> <left_brace> <right_brace> <s.c.>
+// so 8 with EOF
+static bool is_func_form(struct parser *p) {
+    // cannot be a func
+    if (p->pos + 7 >= p->list->length)
+        return false;
+    const bool func_type_ok = is_func_type(peek_token(p)->type);
+    const bool sequence_ok = p->list->list[p->pos + 1].type == LEX_IDENTIFIER && p->list->list[p->pos + 2].type == LEX_LEFT_PAREN;
+    return func_type_ok && sequence_ok;
+}
+
+static struct ast_node *ret_stmt(struct parser *p) {
+    struct ast_node *node = make_ast_node(AST_RET, &p->list->list[p->pos - 1]);
+    const struct lex_token *next = peek_token(p);
+    // 'ret;' works
+    if (next != NULL && next->type != LEX_SEMICOLON && next->type != LEX_RIGHT_BRACE && next->type != LEX_EOF) {
+        struct ast_node *ret_expr = parse_expression(p);
+        if (ret_expr == NULL) {
+            free_ast_node(ret_expr);
+            return NULL;
+        }
+        add_ast_child(node, ret_expr);
+    }
+    return node;
+}
 
 static struct ast_node *parse_statement(struct parser *p) {
-    // var decl is the new first!
     struct ast_node *stmt;
     const struct lex_token *first_token = peek_token(p);
-    if (is_type(peek_token(p)->type)) {
-        // // DEBUG
-        // printf("parse_statement(...): a statement is entering var_decl\n");
 
+    // fix needed: check following tokens,
+    // var [decl]: <var_type> <identifier> <equals> ...
+    // func [decl]: <ret_type> <identifier> <left_paren> ...
+    if (is_func_form(p)) {
+        stmt = func_declaration(p);
+    }
+    else if (is_var_form(p)) {
         stmt = var_declaration(p);
+    }
+    else if (match_lex_type(p, LEX_RET)) {
+        stmt = ret_stmt(p);
     }
     else {
         stmt = parse_expression(p);
     }
-
     if (stmt == NULL) {
         err_msg(p, first_token, "couldn't parse statement");
         return NULL;
@@ -265,10 +458,11 @@ struct ast_node_list *parse(const struct lex_token_list *token_list) {
     struct ast_node_list *node_list = create_ast_node_list();
     
     while (!reached_end(&p)) {
+        size_t stmt_start_index = p.pos;
         struct ast_node *statement = parse_statement(&p);
 
-        if (!statement) {
-            panic_mode_recovery(&p);
+        if (statement == NULL) {
+            panic_mode_recovery(&p, stmt_start_index, false);
             continue;
         }
         append_ast_node(node_list, statement);

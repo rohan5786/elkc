@@ -14,9 +14,14 @@
 // unfortunately, I think this needs to be split into leaf and non-leaf cases, or include 'expr', 'if', 'func', ...
 
 enum ast_kind {
+  // AST_STMT, // lhs = rhs;
   AST_EXPR,
   AST_LEAF,
   AST_VAR_DECL,
+  // AST_VAR_READ,
+  AST_FUNC_DECL,
+  AST_FUNC_CALL,
+  AST_RET,
   // doesn't work :(
   // AST_INT_LIT,
   // AST_FLOAT_LIT,

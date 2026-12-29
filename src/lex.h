@@ -35,7 +35,7 @@ enum lex_type {
     // literal
     LEX_INT, LEX_FLOAT, LEX_STR_LIT, // note that LEX_IDENTIFIER also works here b/c of how the lexer works
 
-    LEX_RET, LEX_ERROR, LEX_EOF,
+    LEX_VOID, LEX_RET, LEX_ERROR, LEX_EOF,
 };
 
 struct lex_token {
