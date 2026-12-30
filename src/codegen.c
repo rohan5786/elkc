@@ -51,27 +51,27 @@ static LLVMValueRef create_entry_block_alloca(LLVMContextRef ctx, LLVMValueRef f
 }
 
 // err msging helper. for vartypes only
-static const char *lex_type_to_str(enum lex_type type) {
-    switch (type) {
-        case LEX_I8:
-            return "i8";
-        case LEX_I16:
-            return "i16";
-        case LEX_I32:
-            return "i32";
-        case LEX_I64:
-            return "i64";
-        case LEX_F32:
-            return "f32";
-        case LEX_F64:
-            return "f64";
-        case LEX_STR_TYPE:
-        case LEX_STR_LIT:
-            return "str";
-        default:
-            return "unknown type";
-    }
-}
+// static const char *lex_type_to_str(enum lex_type type) {
+//     switch (type) {
+//         case LEX_I8:
+//             return "i8";
+//         case LEX_I16:
+//             return "i16";
+//         case LEX_I32:
+//             return "i32";
+//         case LEX_I64:
+//             return "i64";
+//         case LEX_F32:
+//             return "f32";
+//         case LEX_F64:
+//             return "f64";
+//         case LEX_STR_TYPE:
+//         case LEX_STR_LIT:
+//             return "str";
+//         default:
+//             return "unknown type";
+//     }
+// }
 
 // printf helpers
 static void define_printf(struct codegen *c) {
@@ -100,23 +100,23 @@ static void emit_print(struct codegen *c, struct codegen_val val) {
         case LEX_I16:
             // fill in the bits. what am i supposed to name this??
             arg_val = LLVMBuildSExt(c->builder, val.value, LLVMInt32TypeInContext(c->ctx), "isext");
-            arg_format = get_format(c, &c->i32_fmt, "%d\n", "i32_fmt");
+            arg_format = get_format(c, &c->i32_fmt, "%d", "i32_fmt");
             break;
         case LEX_I32:
-            arg_format = get_format(c, &c->i32_fmt, "%d\n", "i32_fmt");
+            arg_format = get_format(c, &c->i32_fmt, "%d", "i32_fmt");
             break;
         case LEX_I64:
-            arg_format = get_format(c, &c->i64_fmt, "%lld\n", "i64_fmt");
+            arg_format = get_format(c, &c->i64_fmt, "%lld", "i64_fmt");
             break;
         case LEX_F32:
             arg_val = LLVMBuildFPExt(c->builder, val.value, LLVMDoubleTypeInContext(c->ctx), "fpext");
-            arg_format = get_format(c, &c->f64_fmt, "%f\n", "f64_fmt");
+            arg_format = get_format(c, &c->f64_fmt, "%f", "f64_fmt");
             break;
         case LEX_F64:
-            arg_format = get_format(c, &c->f64_fmt, "%f\n", "f64_fmt");
+            arg_format = get_format(c, &c->f64_fmt, "%f", "f64_fmt");
             break;
         case LEX_STR_TYPE:
-            arg_format = get_format(c, &c->str_fmt, "%s\n", "str_fmt");
+            arg_format = get_format(c, &c->str_fmt, "%s", "str_fmt");
             break;
         default:
             codegen_err(c, NULL, "cannot print unsupported datatype");
@@ -390,7 +390,7 @@ static struct codegen_val codegen_expr_node(struct codegen *c, struct ast_node *
                 res_val = is_float ? LLVMBuildFRem(c->builder, lv, rv, "fmod_tmp") : LLVMBuildSRem(c->builder, lv, rv, "imod_tmp");
                 break;
             case LEX_BANG_EQUAL:
-                res_val = is_float ? LLVMBuildFCmp(c->builder, LLVMRealONE, lv, rv, "fcmp_ge_tmp") : LLVMBuildICmp(c->builder, LLVMIntSGE, lv, rv, "icmp_ge_tmp");
+                res_val = is_float ? LLVMBuildFCmp(c->builder, LLVMRealONE, lv, rv, "fcmp_ne_tmp") : LLVMBuildICmp(c->builder, LLVMIntNE, lv, rv, "icmp_ne_tmp");
                 break;
             case LEX_EQUAL_EQUAL:
                 res_val = is_float ? LLVMBuildFCmp(c->builder, LLVMRealOEQ, lv, rv, "fcmp_eq_tmp") : LLVMBuildICmp(c->builder, LLVMIntEQ, lv, rv, "icmp_eq_tmp");
@@ -605,22 +605,6 @@ static struct codegen_val func_cleanup(struct codegen *c, struct var_table *prev
     c->current_ret_type = prev_ret_type;
     LLVMPositionBuilderAtEnd(c->builder, prev_bb);
     return (struct codegen_val) {.value = NULL, .type = (c->had_error ? LEX_ERROR : LEX_VOID)};
-}
-
-static struct codegen_val codegen_var_read(struct codegen *c, struct ast_node *node) {
-    const struct lex_token *name = node->value;
-    if (name == NULL || name->start == NULL)
-        return codegen_err(c, name, "missing variable identifier token");
-    
-    struct var_entry *var = lookup_table(c->scope, name->start, name->length, true);
-    if (var == NULL || var->kind != TYPE_VAR)
-        return codegen_err(c, name, "variable undefined in this scope");
-
-    LLVMValueRef var_val = var_read(c, c->scope, name->start, name->length);
-    if (var_val == NULL)
-        return codegen_err(c, name, "failure in loading variable");
-
-    return (struct codegen_val) {.value = var_val, .type = var->type};
 }
 
 // [0] = <ret_type>; [1] = <name>; [2] = <params_node>; [3] = <value>
@@ -928,15 +912,6 @@ static struct codegen_val codegen_if(struct codegen *c, struct ast_node *node) {
     LLVMPositionBuilderAtEnd(c->builder, if_bad);
 
     return (struct codegen_val) {.value = NULL, .type = LEX_VOID};
-}
-
-static bool eval_codegen_condition(struct codegen *c, struct codegen_val cond) {
-    // if (c->had_error || cond.value == NULL) {
-    //     codegen_err(c, NULL, "failure in rep statement condition evaluation");
-    //     return false;
-    // }
-
-    
 }
 
 static struct codegen_val codegen_rep(struct codegen *c, struct ast_node *node) {
