@@ -305,7 +305,7 @@ static struct codegen_val codegen_node(struct codegen *c, struct ast_node *root_
 static struct codegen_val codegen_expr_node(struct codegen *c, struct ast_node *node) {
     // operates on children. so, first check node->value/node->children existence
     if (node->value == NULL || node->children == NULL)
-        return codegen_err(c, node->value, "incorrectly formed codegen expr node");
+        return codegen_err(c, node->value, "incorrectly formed codegen node");
     
     enum lex_type operator = node->value->type;
 
@@ -339,88 +339,58 @@ static struct codegen_val codegen_expr_node(struct codegen *c, struct ast_node *
     }
     // binary
     if (node->children->length == 2) {
-        struct codegen_val left = codegen_node(c, &node->children->list[0]);
-        if (left.value == NULL) 
-            return left;
-        struct codegen_val right = codegen_node(c, &node->children->list[1]);
-        if (right.value == NULL)
-            return right;
+        struct codegen_val left_val = codegen_node(c, &node->children->list[0]);
+        if (left_val.value == NULL) 
+            return left_val;
+        struct codegen_val right_val = codegen_node(c, &node->children->list[1]);
+        if (right_val.value == NULL)
+            return right_val;
         
         // conversions
-        enum lex_type common = common_type(left, right);
-        left = codegen_convert(c, left, common, node->value, false);
-        if (left.value == NULL)
-            return left;
+        enum lex_type common = common_type(left_val, right_val);
+        left_val = codegen_convert(c, left_val, common, node->value, false);
+        if (left_val.value == NULL)
+            return left_val;
 
-        right = codegen_convert(c, right, common, node->value, false);
-        if (right.value == NULL)
-            return right;
+        right_val = codegen_convert(c, right_val, common, node->value, false);
+        if (right_val.value == NULL)
+            return right_val;
         
-        if (left.type != right.type)
+        if (left_val.type != right_val.type)
             return codegen_err(c, node->value, "operand type mismatch");
         
-        bool is_float = left.type == LEX_F32 || left.type == LEX_F64;
+        bool is_float = left_val.type == LEX_F32 || left_val.type == LEX_F64;
         LLVMValueRef res_val;
 
         // string type case
-        if (left.type == LEX_STR_TYPE || left.type == LEX_STR_LIT) {
+        if (left_val.type == LEX_STR_TYPE || left_val.type == LEX_STR_LIT) {
             if (operator != LEX_PLUS)
                 return codegen_err(c, node->value, "cannot perform non-concatenation operation on str types");
-            res_val = emit_str_concat(c, left.value, right.value);
-            return (struct codegen_val) {.value = res_val, .type = left.type};
+            res_val = emit_str_concat(c, left_val.value, right_val.value);
+            return (struct codegen_val) {.value = res_val, .type = left_val.type};
         }
-
-        const LLVMValueRef lv = left.value;
-        const LLVMValueRef rv = right.value;
         
         switch (operator) {
             case LEX_PLUS:
-                res_val = is_float ? LLVMBuildFAdd(c->builder, lv, rv, "fadd_tmp") : LLVMBuildAdd(c->builder, lv, rv, "iadd_tmp");
+                res_val = is_float ? LLVMBuildFAdd(c->builder, left_val.value, right_val.value, "faddtmp") : LLVMBuildAdd(c->builder, left_val.value, right_val.value, "iaddtmp");
                 break;
             case LEX_MINUS:
-                res_val = is_float ? LLVMBuildFSub(c->builder, lv, rv, "fsub_tmp") : LLVMBuildSub(c->builder, lv, rv, "isub_tmp");
+                res_val = is_float ? LLVMBuildFSub(c->builder, left_val.value, right_val.value, "fsubtmp") : LLVMBuildSub(c->builder, left_val.value, right_val.value, "isubtmp");
                 break;
             case LEX_STAR:
-                res_val = is_float ? LLVMBuildFMul(c->builder, lv, rv, "fmul_tmp") : LLVMBuildMul(c->builder, lv, rv, "imul_tmp");
+                res_val = is_float ? LLVMBuildFMul(c->builder, left_val.value, right_val.value, "fmultmp") : LLVMBuildMul(c->builder, left_val.value, right_val.value, "imultmp");
                 break;
             case LEX_SLASH:
-                res_val = is_float ? LLVMBuildFDiv(c->builder, lv, rv, "fdiv_tmp") : LLVMBuildSDiv(c->builder, lv, rv, "idiv_tmp");
+                res_val = is_float ? LLVMBuildFDiv(c->builder, left_val.value, right_val.value, "fdivtmp") : LLVMBuildSDiv(c->builder, left_val.value, right_val.value, "idivtmp");
                 break;
             case LEX_PERCENT:
-                res_val = is_float ? LLVMBuildFRem(c->builder, lv, rv, "fmod_tmp") : LLVMBuildSRem(c->builder, lv, rv, "imod_tmp");
-                break;
-            case LEX_BANG_EQUAL:
-                res_val = is_float ? LLVMBuildFCmp(c->builder, LLVMRealONE, lv, rv, "fcmp_ge_tmp") : LLVMBuildICmp(c->builder, LLVMIntSGE, lv, rv, "icmp_ge_tmp");
-                break;
-            case LEX_EQUAL_EQUAL:
-                res_val = is_float ? LLVMBuildFCmp(c->builder, LLVMRealOEQ, lv, rv, "fcmp_eq_tmp") : LLVMBuildICmp(c->builder, LLVMIntEQ, lv, rv, "icmp_eq_tmp");
-                break;
-            case LEX_GREATER:
-                res_val = is_float ? LLVMBuildFCmp(c->builder, LLVMRealOGT, lv, rv, "fcmp_gt_tmp") : LLVMBuildICmp(c->builder, LLVMIntSGT, lv, rv, "icmp_gt_tmp");
-                break;
-            case LEX_GREATER_EQUAL:
-                res_val = is_float ? LLVMBuildFCmp(c->builder, LLVMRealOGE, lv, rv, "fcmp_ge_tmp") : LLVMBuildICmp(c->builder, LLVMIntSGE, lv, rv, "icmp_ge_tmp");
-                break;
-            case LEX_LESS:
-                res_val = is_float ? LLVMBuildFCmp(c->builder, LLVMRealOLT, lv, rv, "fcmp_lt_tmp") : LLVMBuildICmp(c->builder, LLVMIntSLT, lv, rv, "icmp_lt_tmp");
-                break;
-            case LEX_LESS_EQUAL:
-                res_val = is_float ? LLVMBuildFCmp(c->builder, LLVMRealOLE, lv, rv, "fcmp_le_tmp") : LLVMBuildICmp(c->builder, LLVMIntSLE, lv, rv, "icmp_le_tmp");
-                break;
-            case LEX_AND_AND:
-                res_val = LLVMBuildAnd(c->builder, lv, rv, "andcmp_tmp");
-                break;
-            case LEX_OR_OR:
-                res_val = LLVMBuildOr(c->builder, lv, rv, "orcmp_tmp");
-                break;
-            case LEX_XOR:
-                res_val = LLVMBuildXor(c->builder, lv, rv, "xorcmp_tmp");
+                res_val = is_float ? LLVMBuildFRem(c->builder, left_val.value, right_val.value, "fmodtmp") : LLVMBuildSRem(c->builder, left_val.value, right_val.value, "imodtmp");
                 break;
             default:
                 return codegen_err(c, node->value, "unsupported binary operator");
         }
 
-        return (struct codegen_val) {.value = res_val, .type = left.type};
+        return (struct codegen_val) {.value = res_val, .type = left_val.type};
     }
     return codegen_err(c, node->value, "unsupported amount of operators");
 }
@@ -845,69 +815,6 @@ static struct codegen_val codegen_ret(struct codegen *c, struct ast_node *node) 
     return (struct codegen_val) { .value = NULL, .type = LEX_VOID };
 }
 
-static struct codegen_val codegen_if(struct codegen *c, struct ast_node *node) {
-    const struct lex_token *if_token = node->value;
-    if (if_token == NULL || if_token->start == NULL || node->children == NULL || node->children->length != 2)
-        return codegen_err(c, if_token, "incorrectly formed codegen if node");
-
-    struct codegen_val condition = codegen_node(c, &node->children->list[0]);
-    if (c->had_error || condition.value == NULL)
-        return condition;
-    
-    // verify it spit out an int
-    if (LLVMGetTypeKind(LLVMTypeOf(condition.value)) != LLVMIntegerTypeKind)
-        return codegen_err(c, node->children->list[0].value, "if statement condition must evaluate to an integer/boolean");
-    
-    // convert it an i1
-    LLVMValueRef cond_i1 = condition.value;
-    if (LLVMGetIntTypeWidth(LLVMTypeOf(condition.value)) != 1) {
-        LLVMValueRef zero = LLVMConstInt(LLVMTypeOf(condition.value), 0, false);
-        cond_i1 = LLVMBuildICmp(c->builder, LLVMIntNE, condition.value, zero, "ifcond");
-    }
-
-    // get current func
-    LLVMValueRef func = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c->builder));
-
-    LLVMBasicBlockRef if_good = LLVMAppendBasicBlockInContext(c->ctx, func, "if_good");
-    LLVMBasicBlockRef if_bad = LLVMAppendBasicBlockInContext(c->ctx, func, "if_bad");
-
-    // build if branch
-    LLVMBuildCondBr(c->builder, cond_i1, if_good, if_bad);
-
-    // scope stuff, keep ret_type
-    struct var_table *cur_scope = c->scope;
-    c->scope = init_table(cur_scope);
-
-    LLVMPositionBuilderAtEnd(c->builder, if_good);
-    struct ast_node *value_node = &node->children->list[1];
-    if (value_node->children != NULL) {
-        for (size_t i = 0; i < value_node->children->length; i++) {
-            struct ast_node *stmt_node = &value_node->children->list[i];
-
-            // if reached 'terminator instruction' at current spot, or 'ret stmt' already:
-            // use getinsertblock at the builder pos
-            if (LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(c->builder)) != NULL) {
-                fprintf(stderr, "[line %d] compiler warning: statement with no effect\n", stmt_node->value == NULL ? 0 : stmt_node->value->line); // warn?
-                break;
-            }
-            
-            struct codegen_val stmt_val = codegen_node(c, stmt_node);
-            if (c->had_error || (stmt_val.value == NULL && stmt_val.type != LEX_VOID)) {
-                c->scope = cur_scope;
-                return stmt_val;
-            }
-        }
-    }
-    c->scope = cur_scope;
-    
-    // if if_good didn't run
-    if (!LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(c->builder)))
-        LLVMBuildBr(c->builder, if_bad);
-    LLVMPositionBuilderAtEnd(c->builder, if_bad);
-
-    return (struct codegen_val) {.value = NULL, .type = LEX_VOID};
-}
-
 static struct codegen_val codegen_assign(struct codegen *c, struct ast_node *node) {
     const struct lex_token *name = node->value;
     if (name == NULL || name->start == NULL || node->children == NULL || node->children->length != 1)
@@ -946,8 +853,6 @@ static struct codegen_val codegen_node(struct codegen *c, struct ast_node *root_
             return codegen_assign(c, root_node);
         case AST_RET:
             return codegen_ret(c, root_node);
-        case AST_IF:
-            return codegen_if(c, root_node);
     }
     return codegen_err(c, root_node->value, "unknown AST node kind");
 }

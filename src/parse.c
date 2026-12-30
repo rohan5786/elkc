@@ -231,94 +231,10 @@ static struct ast_node *parse_additive(struct parser *p) {
     return left_node;
 }
 
-static struct ast_node *parse_comparison(struct parser *p) {
-    struct ast_node *left_node = parse_additive(p);
-    if (left_node == NULL)
-        return NULL;
-
-    while (!reached_end(p)) {
-        const struct lex_token *op = peek_token(p);
-        if (op->type != LEX_LESS && op->type != LEX_LESS_EQUAL && op->type != LEX_GREATER && op->type != LEX_GREATER_EQUAL)
-            break;
-
-        if (!reached_end(p)) p->pos++;
-        struct ast_node *right_node = parse_additive(p);
-        if (right_node == NULL) {
-            free_ast_node(left_node);
-            return NULL;
-        }
-        left_node = binary_ast_node(op, left_node, right_node);
-    }
-    return left_node;
-}
-
-static struct ast_node *parse_equality(struct parser *p) {
-    struct ast_node *left_node = parse_comparison(p);
-    if (left_node == NULL)
-        return NULL;
-
-    while (!reached_end(p)) {
-        const struct lex_token *op = peek_token(p);
-        if (op->type != LEX_EQUAL_EQUAL && op->type != LEX_BANG_EQUAL)
-            break;
-
-        if (!reached_end(p)) p->pos++;
-        struct ast_node *right_node = parse_comparison(p);
-        if (right_node == NULL) {
-            free_ast_node(left_node);
-            return NULL;
-        }
-        left_node = binary_ast_node(op, left_node, right_node);
-    }
-    return left_node;
-}
-
-static struct ast_node *parse_logical_and(struct parser *p) {
-    struct ast_node *left_node = parse_equality(p);
-    if (left_node == NULL)
-        return NULL;
-
-    while (!reached_end(p)) {
-        const struct lex_token *op = peek_token(p);
-        if (op->type != LEX_AND_AND)
-            break;
-
-        if (!reached_end(p)) p->pos++;
-        struct ast_node *right_node = parse_equality(p);
-        if (right_node == NULL) {
-            free_ast_node(left_node);
-            return NULL;
-        }
-        left_node = binary_ast_node(op, left_node, right_node);
-    }
-    return left_node;
-}
-
-static struct ast_node *parse_logical_or(struct parser *p) {
-    struct ast_node *left_node = parse_logical_and(p);
-    if (left_node == NULL)
-        return NULL;
-
-    while (!reached_end(p)) {
-        const struct lex_token *op = peek_token(p);
-        if (op->type != LEX_OR_OR)
-            break;
-
-        if (!reached_end(p)) p->pos++;
-        struct ast_node *right_node = parse_logical_and(p);
-        if (right_node == NULL) {
-            free_ast_node(left_node);
-            return NULL;
-        }
-        left_node = binary_ast_node(op, left_node, right_node);
-    }
-    return left_node;
-}
-
 static struct ast_node *parse_expression(struct parser *p) {
-    return parse_logical_or(p);
+    // note: at the moment we will go directly to eval of arithmetic exp
+    return parse_additive(p);
 }
-
 
 static struct ast_node *var_declaration(struct parser *p) {
     const struct lex_token *var_type = &p->list->list[p->pos++];
@@ -443,7 +359,7 @@ static struct ast_node *func_declaration(struct parser *p) {
         size_t stmt_start_index = p->pos;
         struct ast_node *func_stmt = parse_statement(p);
         if (func_stmt == NULL) {
-            // must stop at '}'
+            // must stop at '{'
             panic_mode_recovery(p, stmt_start_index, true);
             continue;
         }
@@ -498,6 +414,21 @@ static bool is_assign_form(struct parser *p) {
     return identifier_ok && equal_ok;
 }
 
+static struct ast_node *ret_stmt(struct parser *p) {
+    struct ast_node *node = make_ast_node(AST_RET, &p->list->list[p->pos - 1]);
+    const struct lex_token *next = peek_token(p);
+    // 'ret;' works
+    if (next != NULL && next->type != LEX_SEMICOLON && next->type != LEX_RIGHT_BRACE && next->type != LEX_EOF) {
+        struct ast_node *ret_expr = parse_expression(p);
+        if (ret_expr == NULL) {
+            free_ast_node(ret_expr);
+            return NULL;
+        }
+        add_ast_child(node, ret_expr);
+    }
+    return node;
+}
+
 static struct ast_node *assign_stmt(struct parser *p) {
     const struct lex_token *name = peek_token(p);
     p->pos += 2; // skip equals!
@@ -511,70 +442,6 @@ static struct ast_node *assign_stmt(struct parser *p) {
         return NULL;
     }
     add_ast_child(node, rhs);
-    return node;
-}
-
-static struct ast_node *ret_stmt(struct parser *p) {
-    struct ast_node *node = make_ast_node(AST_RET, &p->list->list[p->pos - 1]);
-    const struct lex_token *next = peek_token(p);
-    // 'ret;' works
-    if (next != NULL && next->type != LEX_SEMICOLON && next->type != LEX_RIGHT_BRACE && next->type != LEX_EOF) {
-        struct ast_node *ret_expr = parse_expression(p);
-        if (ret_expr == NULL) {
-            free_ast_node(ret_expr);
-            return NULL;
-        }
-        add_ast_child(node, ret_expr);
-    }
-
-    return node;
-}
-
-static struct ast_node *if_stmt(struct parser *p) {
-    if (!match_lex_type(p, LEX_LEFT_PAREN)) {
-        err_msg(p, peek_token(p), "expected '('");
-        return NULL;
-    }
-    struct ast_node *node = make_ast_node(AST_IF, &p->list->list[p->pos - 2]);
-    struct ast_node *eval = parse_expression(p);
-    if (eval == NULL) {
-        err_msg(p, peek_token(p), "couldn't parse if statement condition");
-        free_ast_node(node);
-        return NULL;
-    }
-    add_ast_child(node, eval);
-    if (!match_lex_type(p, LEX_RIGHT_PAREN)) {
-        err_msg(p, peek_token(p), "expected ')'");
-        free_ast_node(node);
-        return NULL;
-    }
-    if (!match_lex_type(p, LEX_LEFT_BRACE)) {
-        err_msg(p, peek_token(p), "expected '{'");
-        free_ast_node(node);
-        return NULL;
-    }
-
-    struct ast_node *stmts_node = make_ast_node(AST_EXPR, NULL);
-    while (!reached_end(p) && peek_token(p)->type != LEX_RIGHT_BRACE) {
-        size_t stmt_start_index = p->pos;
-        struct ast_node *if_stmt = parse_statement(p);
-        if (if_stmt == NULL) {
-            // must stop at '}'
-            panic_mode_recovery(p, stmt_start_index, true);
-            continue;
-        }
-        add_ast_child(stmts_node, if_stmt);
-    }
-
-    if (!match_lex_type(p, LEX_RIGHT_BRACE)) {
-        err_msg(p, peek_token(p), "expected '}'");
-        free_ast_node(stmts_node);
-        free_ast_node(node);
-        return NULL;
-    }
-    add_ast_child(node, stmts_node);
-    // else case, pretend it DNE for now!
-
     return node;
 }
 
@@ -593,9 +460,6 @@ static struct ast_node *parse_statement(struct parser *p) {
     }
     else if (is_assign_form(p)) {
         stmt = assign_stmt(p);
-    }
-    else if (match_lex_type(p, LEX_IF)) {
-        stmt = if_stmt(p);
     }
     else if (match_lex_type(p, LEX_RET)) {
         stmt = ret_stmt(p);

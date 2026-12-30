@@ -23,7 +23,6 @@ enum ast_kind {
   AST_FUNC_CALL,
   AST_ASSIGN,
   AST_RET,
-  AST_IF,
   // doesn't work :(
   // AST_INT_LIT,
   // AST_FLOAT_LIT,

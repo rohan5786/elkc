@@ -24,23 +24,19 @@ endif
 file ?=
 out ?= $(basename $(notdir $(file)))
 
-.PHONY: all build compile run clean
+.PHONY: all build run clean
 
-all: build
+all: $(TARGET)
 
-# make build --> only builds ./elkc
+# make build file=test/example.elk --> ./bin/example
+# make build file=test/example.elk out=math --> ./bin/math
+# make run   file=test/example.elk --> builds and runs ./bin/example
 build: $(TARGET)
-
-# make compile file=test/example.elk --> ./bin/example
-# make compile file=test/example.elk out=math --> ./bin/math
-
-compile: build
 	@mkdir -p "$(OUT_DIR)"
 	@./$(TARGET) "$(file)"
 	@$(CLANG) -Wno-override-module output.ll -o "$(OUT_DIR)/$(out)"
 
-# make run file=test/example.elk --> compiles and runs ./bin/example
-run: compile
+run: build
 	@./"$(OUT_DIR)/$(out)"
 
 $(TARGET): $(OBJS)
