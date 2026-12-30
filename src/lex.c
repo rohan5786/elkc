@@ -56,7 +56,7 @@ static void whitespace(const char **cur_char, int* line) {
 static bool match(const char **current, char expected) {
     if (**current != expected)
         return false;
-    (*current)++;
+    (*current)++; // moves past the expected to the next new char
     return true;
 }
 
@@ -182,17 +182,17 @@ static struct lex_token scan_token(const char **current_ptr, int* line) {
         case '*':
             return make_token(LEX_STAR, start, current, current_ptr, *line);
         case '!':
-            return make_token((match(&current, '=') ? LEX_BANG_EQUAL : LEX_BANG), start, current, current_ptr, *line);
+            return make_token((match(&current, '=') ? LEX_BANG_EQUAL : LEX_BANG), start, current + (*current == '='), current_ptr, *line);
         case '=':
-            return make_token((match(&current, '=') ? LEX_EQUAL_EQUAL : LEX_EQUAL), start, current, current_ptr, *line);
+            return make_token((match(&current, '=') ? LEX_EQUAL_EQUAL : LEX_EQUAL), start, current + (*current == '='), current_ptr, *line);
         case '<':
-            return make_token((match(&current, '=') ? LEX_LESS_EQUAL : LEX_LESS), start, current, current_ptr, *line);
+            return make_token((match(&current, '=') ? LEX_LESS_EQUAL : LEX_LESS), start, current + (*current == '='), current_ptr, *line);
         case '>':
-            return make_token((match(&current, '=') ? LEX_GREATER_EQUAL : LEX_GREATER), start, current, current_ptr, *line);
+            return make_token((match(&current, '=') ? LEX_GREATER_EQUAL : LEX_GREATER), start, current + (*current == '='), current_ptr, *line);
         case '&':
-            return make_token((match(&current, '&') ? LEX_AND_AND : LEX_AND), start, current, current_ptr, *line);
+            return make_token((match(&current, '&') ? LEX_AND_AND : LEX_AND), start, current + (*current == '&'), current_ptr, *line);
         case '|':
-            return make_token((match(&current, '|') ? LEX_OR_OR : LEX_OR), start, current, current_ptr, *line);
+            return make_token((match(&current, '|') ? LEX_OR_OR : LEX_OR), start, current + (*current == '|'), current_ptr, *line);
         case '^':
             return make_token(LEX_XOR, start, current, current_ptr, *line);
         case '%':

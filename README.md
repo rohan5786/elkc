@@ -1,7 +1,7 @@
 # elkc
 
 a compiler for *Elk*, a custom programming language I designed in C that emits (targets) LLVM IR.
-> *status*: in progress; arithmetic, strings, variables, and functions work. next: control flow (`if`, `rep`)
+> *status*: in progress; arithmetic, strings, variables, and functions work. next: more control flow (`rep`)
 
 ### background
 the language started as an interpreter ([elk-lang](https://github.com/rohan5786/elk-lang)); `elkc` is the i) actually functioning; ii) (hopefully) much more robust, compiled version of it.
@@ -27,12 +27,10 @@ source.elk -> lexer -> parser -> AST -> codegen -> output.ll -> clang -> executa
 > need: a C compiler, `make`, `clang`, and the LLVM development files (`llvm-config` on your `PATH`). (specifically LLVM 18 targetting)
 
 ```
-make                              # builds ./elkc
-make run file=test/func.elk       # compile + link + run
-make build file=test/func.elk out=demo   # produces ./bin/demo
-./elkc prog.elk                   # just emit output.ll
-./elkc prog.elk --dump            # also print the tokens and the AST
-make SAN=1                        # build with AddressSanitizer/UBSan
+make build                                   # builds ./elkc
+make compile file=path/to/ex.elk [out=name]  # builds and outputs ./bin/[ex|name]
+make run file=path/to/ex.elk [out=name]      # compiles and runs ./bin/[ex|name]
+make SAN=1                                   # build with AddressSanitizer/UBSan
 make clean
 ```
 
@@ -50,6 +48,14 @@ i32 add(i32 a, i32 b) {
     ret a + b;
 };
 add(x, 4);                           // prints 15
+
+i32 fib(i32 n) {
+    if (n == 1 || n == 2) {
+        ret 1;
+    }
+    ret fib(n - 1) + fib(n - 2);
+}
+fib(x);                            // prints 89
 ```
 
 - *types*: `i8 i16 i32 i64`, `f32 f64`, `str`, and `void` for function returns
@@ -63,11 +69,12 @@ add(x, 4);                           // prints 15
 ```
 program        -> statement* EOF
 statement      -> ( funcDecl | varDecl | assignment | return | expression ) ";"
-funcDecl       -> TYPE IDENT "(" params? ")" "{" statement* "}"     (* TYPE may be void *)
+funcDecl       -> TYPE IDENT "(" params? ")" "{" statement* "}";     (* TYPE may be void *)
 params         -> TYPE IDENT ( "," TYPE IDENT )*
 varDecl        -> TYPE IDENT "=" expression
 assignment     -> IDENT "=" expression
 return         -> "ret" expression?
+if             -> "if" "(" expression+ ")" "{" statement* "}";
 expression     -> additive
 additive       -> multiplicative ( ( "+" | "-" ) multiplicative )*
 multiplicative -> unary ( ( "*" | "/" | "%" ) unary )*
@@ -78,7 +85,7 @@ call           -> IDENT "(" ( expression ( "," expression )* )? ")"
 
 ## limitations
 
-- (as noted previously) no `if` or `rep` yet, and no comparison or logical operators (the tokens are lexed but not parsed).
+- (as noted previously) no `rep` yet
 - (as noted previously) cast syntax, arrays, or pointers.
 - string concatenation allocates with `malloc` and never frees
 - nested function declarations are not supported
