@@ -24,6 +24,7 @@ enum ast_kind {
   AST_ASSIGN,
   AST_RET,
   AST_IF,
+  AST_REP,
   // doesn't work :(
   // AST_INT_LIT,
   // AST_FLOAT_LIT,

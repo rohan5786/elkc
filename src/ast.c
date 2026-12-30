@@ -132,6 +132,8 @@ static const char *ast_node_to_str(const struct ast_node *node) {
 			return "AST_RET";
 		case AST_IF:
 			return "AST_IF";
+		case AST_REP:
+			return "AST_REP";
 		default:
 			return "AST_UNKNOWN";
 	}

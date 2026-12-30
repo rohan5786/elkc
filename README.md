@@ -1,7 +1,7 @@
 # elkc
 
 a compiler for *Elk*, a custom programming language I designed in C that emits (targets) LLVM IR.
-> *status*: in progress; arithmetic, strings, variables, and functions work. next: more control flow (`rep`)
+> *status*: (basic) but functioning: arithmetic, strings, variables, functions, and \[basic\] control flow work.
 
 ### background
 the language started as an interpreter ([elk-lang](https://github.com/rohan5786/elk-lang)); `elkc` is the i) actually functioning; ii) (hopefully) much more robust, compiled version of it.
@@ -62,7 +62,7 @@ fib(x);                            // prints 89
 - *operators*: `+ - * / %`, unary `+ -`, parentheses. `+` on two strings concatenates them.
 - *conversions*: widening is implicit (`i64 y = 1;` works). a constant that fits can narrow (`i8 z = 100;`). as such, any other narrowing is a compile error, and there is no cast syntax yet :(.
 - *functions*: parameters, recursion, `ret`, and `void` functions. a declaration ends with `};`.
-- *output*: I am (at the moment) too lazy to implement a properly defined `print` function for use, so printing of expressions is my cheap solution.
+- *output*: I am (at the moment) too lazy to implement a properly defined `print` function for use, so printing of `AST_[FUNC_CALL|EXPR|LEAF]` nodes is my cheap solution (`\n` character added implicitly).
 
 ### grammar (as implemented)
 
@@ -74,7 +74,8 @@ params         -> TYPE IDENT ( "," TYPE IDENT )*
 varDecl        -> TYPE IDENT "=" expression
 assignment     -> IDENT "=" expression
 return         -> "ret" expression?
-if             -> "if" "(" expression+ ")" "{" statement* "}";
+if             -> "if" "(" expression+ ")" "{" statement* "}" ";"
+rep            -> "rep" "(" expression+ ")" "{" statement* "}" ";"
 expression     -> additive
 additive       -> multiplicative ( ( "+" | "-" ) multiplicative )*
 multiplicative -> unary ( ( "*" | "/" | "%" ) unary )*
@@ -85,8 +86,7 @@ call           -> IDENT "(" ( expression ( "," expression )* )? ")"
 
 ## limitations
 
-- (as noted previously) no `rep` yet
-- (as noted previously) cast syntax, arrays, or pointers.
+- cast syntax, arrays, and pointers
 - string concatenation allocates with `malloc` and never frees
 - nested function declarations are not supported
 

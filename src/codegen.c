@@ -845,6 +845,23 @@ static struct codegen_val codegen_ret(struct codegen *c, struct ast_node *node) 
     return (struct codegen_val) { .value = NULL, .type = LEX_VOID };
 }
 
+static struct codegen_val codegen_assign(struct codegen *c, struct ast_node *node) {
+    const struct lex_token *name = node->value;
+    if (name == NULL || name->start == NULL || node->children == NULL || node->children->length != 1)
+        return codegen_err(c, name, "incorrectly formed codegen assignment node");
+
+    struct codegen_val rhs_val_raw = codegen_node(c, &node->children->list[0]);
+    struct var_entry *lhs = lookup_table(c->scope, name->start, (int) name->length, true);
+    if (lhs == NULL || lhs->kind != TYPE_VAR)
+        return codegen_err(c, name, "variable undefined in this scope");
+    struct codegen_val rhs_val = codegen_convert(c, rhs_val_raw, lhs->type, name, false);
+    if (rhs_val.value == NULL)
+        return rhs_val;
+    
+    var_write(c, c->scope, name->start, name->length, rhs_val.value);
+    return rhs_val;
+}
+
 static struct codegen_val codegen_if(struct codegen *c, struct ast_node *node) {
     const struct lex_token *if_token = node->value;
     if (if_token == NULL || if_token->start == NULL || node->children == NULL || node->children->length != 2)
@@ -896,6 +913,11 @@ static struct codegen_val codegen_if(struct codegen *c, struct ast_node *node) {
                 c->scope = cur_scope;
                 return stmt_val;
             }
+
+            // print
+            const bool print_ok = (stmt_node->kind == AST_EXPR || stmt_node->kind == AST_FUNC_CALL || stmt_node->kind == AST_LEAF);
+            if (stmt_val.type != LEX_VOID && print_ok)
+                emit_print(c, stmt_val);
         }
     }
     c->scope = cur_scope;
@@ -908,21 +930,84 @@ static struct codegen_val codegen_if(struct codegen *c, struct ast_node *node) {
     return (struct codegen_val) {.value = NULL, .type = LEX_VOID};
 }
 
-static struct codegen_val codegen_assign(struct codegen *c, struct ast_node *node) {
-    const struct lex_token *name = node->value;
-    if (name == NULL || name->start == NULL || node->children == NULL || node->children->length != 1)
-        return codegen_err(c, name, "incorrectly formed codegen assignment node");
+static bool eval_codegen_condition(struct codegen *c, struct codegen_val cond) {
+    // if (c->had_error || cond.value == NULL) {
+    //     codegen_err(c, NULL, "failure in rep statement condition evaluation");
+    //     return false;
+    // }
 
-    struct codegen_val rhs_val_raw = codegen_node(c, &node->children->list[0]);
-    struct var_entry *lhs = lookup_table(c->scope, name->start, (int) name->length, true);
-    if (lhs == NULL || lhs->kind != TYPE_VAR)
-        return codegen_err(c, name, "variable undefined in this scope");
-    struct codegen_val rhs_val = codegen_convert(c, rhs_val_raw, lhs->type, name, false);
-    if (rhs_val.value == NULL)
-        return rhs_val;
     
-    var_write(c, c->scope, name->start, name->length, rhs_val.value);
-    return rhs_val;
+}
+
+static struct codegen_val codegen_rep(struct codegen *c, struct ast_node *node) {
+    const struct lex_token *rep_token = node->value;
+    if (rep_token == NULL || rep_token->start == NULL || node->children == NULL || node->children->length != 2)
+        return codegen_err(c, rep_token, "incorrectly formed codegen rep node");
+    
+    // get current func
+    LLVMValueRef func = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c->builder));
+    
+    // define necessary blocks
+    LLVMBasicBlockRef rep_cond = LLVMAppendBasicBlockInContext(c->ctx, func, "rep_cond");
+    LLVMBasicBlockRef rep_good = LLVMAppendBasicBlockInContext(c->ctx, func, "rep_good");
+    LLVMBasicBlockRef rep_bad = LLVMAppendBasicBlockInContext(c->ctx, func, "rep_bad");
+    
+    // jump to condition
+    LLVMBuildBr(c->builder, rep_cond);
+
+    LLVMPositionBuilderAtEnd(c->builder, rep_cond);
+    struct codegen_val condition = codegen_node(c, &node->children->list[0]);
+    if (c->had_error || condition.value == NULL)
+        return condition;
+    
+    if (LLVMGetTypeKind(LLVMTypeOf(condition.value)) != LLVMIntegerTypeKind)
+        return codegen_err(c, node->children->list[0].value, "rep statement condition must evaluate to an integer/boolean");
+
+    LLVMValueRef cond_i1 = condition.value;
+    if (LLVMGetIntTypeWidth(LLVMTypeOf(condition.value)) != 1) {
+        LLVMValueRef zero = LLVMConstInt(LLVMTypeOf(condition.value), 0, false);
+        cond_i1 = LLVMBuildICmp(c->builder, LLVMIntNE, condition.value, zero, "ifcond");
+    }
+
+    LLVMBuildCondBr(c->builder, cond_i1, rep_good, rep_bad);
+
+    struct var_table *cur_scope = c->scope;
+    c->scope = init_table(cur_scope);
+    
+    // emit ast body stmts, llvm handles looping with branches
+    LLVMPositionBuilderAtEnd(c->builder, rep_good);
+    struct ast_node *value_node = &node->children->list[1];
+    if (value_node->children != NULL) {
+        for (size_t i = 0; i < value_node->children->length; i++) {
+            struct ast_node *stmt_node = &value_node->children->list[i];
+
+            // if reached 'terminator instruction' at current spot, or 'ret stmt' already:
+            // use getinsertblock at the builder pos
+            if (LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(c->builder)) != NULL) {
+                fprintf(stderr, "[line %d] compiler warning: statement with no effect\n", stmt_node->value == NULL ? 0 : stmt_node->value->line); // warn?
+                break;
+            }
+            
+            struct codegen_val stmt_val = codegen_node(c, stmt_node);
+            if (c->had_error || (stmt_val.value == NULL && stmt_val.type != LEX_VOID)) {
+                c->scope = cur_scope;
+                return stmt_val;
+            }
+
+            // print
+            const bool print_ok = (stmt_node->kind == AST_EXPR || stmt_node->kind == AST_FUNC_CALL || stmt_node->kind == AST_LEAF);
+            if (stmt_val.type != LEX_VOID && print_ok)
+                emit_print(c, stmt_val);
+        }
+    }
+    c->scope = cur_scope;
+
+    if (!LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(c->builder)))
+        LLVMBuildBr(c->builder, rep_cond);
+
+    LLVMPositionBuilderAtEnd(c->builder, rep_bad);
+
+    return (struct codegen_val) {.value = NULL, .type = LEX_VOID};
 }
 
 // this should switch based on the various ast_node root types.
@@ -948,6 +1033,8 @@ static struct codegen_val codegen_node(struct codegen *c, struct ast_node *root_
             return codegen_ret(c, root_node);
         case AST_IF:
             return codegen_if(c, root_node);
+        case AST_REP:
+            return codegen_rep(c, root_node);
     }
     return codegen_err(c, root_node->value, "unknown AST node kind");
 }

@@ -578,6 +578,55 @@ static struct ast_node *if_stmt(struct parser *p) {
     return node;
 }
 
+static struct ast_node *rep_stmt(struct parser *p) {
+    if (!match_lex_type(p, LEX_LEFT_PAREN)) {
+        err_msg(p, peek_token(p), "expected '('");
+        return NULL;
+    }
+    struct ast_node *node = make_ast_node(AST_REP, &p->list->list[p->pos - 2]);
+    struct ast_node *condition = parse_expression(p);
+    if (condition == NULL) {
+        err_msg(p, peek_token(p), "couldn't parse rep statement condition");
+        free_ast_node(node);
+        return NULL;
+    }
+    add_ast_child(node, condition);
+
+    if (!match_lex_type(p, LEX_RIGHT_PAREN)) {
+        err_msg(p, peek_token(p), "expected ')'");
+        free_ast_node(node);
+        return NULL;
+    }
+
+    if (!match_lex_type(p, LEX_LEFT_BRACE)) {
+        err_msg(p, peek_token(p), "expected '{'");
+        free_ast_node(node);
+        return NULL;
+    }
+
+    struct ast_node *stmts_node = make_ast_node(AST_EXPR, NULL);
+    while (!reached_end(p) && peek_token(p)->type != LEX_RIGHT_BRACE) {
+        size_t stmt_start_index = p->pos;
+        struct ast_node *rep_stmt = parse_statement(p);
+        if (rep_stmt == NULL) {
+            // must stop at '}'
+            panic_mode_recovery(p, stmt_start_index, true);
+            continue;
+        }
+        add_ast_child(stmts_node, rep_stmt);
+    }
+
+    if (!match_lex_type(p, LEX_RIGHT_BRACE)) {
+        err_msg(p, peek_token(p), "expected '}'");
+        free_ast_node(stmts_node);
+        free_ast_node(node);
+        return NULL;
+    }
+    add_ast_child(node, stmts_node);
+
+    return node;
+}
+
 static struct ast_node *parse_statement(struct parser *p) {
     struct ast_node *stmt;
     const struct lex_token *first_token = peek_token(p);
@@ -596,6 +645,9 @@ static struct ast_node *parse_statement(struct parser *p) {
     }
     else if (match_lex_type(p, LEX_IF)) {
         stmt = if_stmt(p);
+    }
+    else if (match_lex_type(p, LEX_REP)) {
+        stmt = rep_stmt(p);
     }
     else if (match_lex_type(p, LEX_RET)) {
         stmt = ret_stmt(p);
