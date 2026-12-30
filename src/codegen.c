@@ -487,7 +487,7 @@ static struct codegen_val codegen_build_literal(struct codegen *c, struct ast_no
 // [0] = <type>; [1] = <name>; [2] = <val>
 static struct codegen_val codegen_var_decl(struct codegen *c, struct ast_node *node) {
     if (node->children == NULL || node->children->length < 3)
-        return codegen_err(c, node->value, "incorrectly formed codegen node");
+        return codegen_err(c, node->value, "incorrectly formed codegen variable declaration node");
 
     const struct lex_token *var_type = node->children->list[0].value;
     const struct lex_token *var_name = node->children->list[1].value;
@@ -507,10 +507,22 @@ static struct codegen_val codegen_var_decl(struct codegen *c, struct ast_node *n
     if (alloca_type == NULL)
         return codegen_err(c, var_type, "unsupported variable type");
 
-    LLVMValueRef current_func = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c->builder));
-    LLVMValueRef alloca_ptr = create_entry_block_alloca(
-        c->ctx, current_func, alloca_type, var_name->start, (int)var_name->length
-    );
+    LLVMValueRef alloca_ptr;
+    // global, so functions can see
+    if (c->scope->parent_scope == NULL) {
+        alloca_ptr = LLVMAddGlobal(c->module, alloca_type, "");
+        LLVMSetValueName2(alloca_ptr, var_name->start, var_name->length);
+        LLVMSetInitializer(alloca_ptr, LLVMConstNull(alloca_type));
+        // 'LLVMInternalLinkage' global variable only accessible in same module
+        LLVMSetLinkage(alloca_ptr, LLVMInternalLinkage); 
+    }
+    else {
+        LLVMValueRef current_func = LLVMGetBasicBlockParent(LLVMGetInsertBlock(c->builder));
+        alloca_ptr = create_entry_block_alloca(
+            c->ctx, current_func, alloca_type, var_name->start, (int) var_name->length
+        );
+    }
+    
     if (alloca_ptr == NULL)
         return codegen_err(c, var_name, "malloc failure creating alloca name");
 
@@ -584,7 +596,7 @@ static struct codegen_val codegen_var_read(struct codegen *c, struct ast_node *n
 // [0] = <ret_type>; [1] = <name>; [2] = <params_node>; [3] = <value>
 static struct codegen_val codegen_func_decl(struct codegen *c, struct ast_node *node) {
     if (node->children == NULL || node->children->length != 4)
-        return codegen_err(c, node->value, "incorrectly formed codegen function node");
+        return codegen_err(c, node->value, "incorrectly formed codegen function declaration node");
 
     const struct lex_token *ret_token = node->children->list[0].value;
     const struct lex_token *name = node->children->list[1].value;
@@ -597,8 +609,8 @@ static struct codegen_val codegen_func_decl(struct codegen *c, struct ast_node *
     if (ret_token == NULL || lex_type_to_llvm_type(c, ret_token->type) == NULL)
         return codegen_err(c, node->value, "missing valid function return type");
     // powerful line
-    // if (c->scope->parent_scope == NULL)
-    //     return codegen_err(c, node->value, "cannot declare function inside of another function");
+    if (c->scope->parent_scope != NULL)
+        return codegen_err(c, node->value, "cannot declare function inside of another function (unsupported )");
 
     // each is a <type> <identifier>, so 2 node per param for less children checks
     size_t param_count_raw = params_node->children == NULL ? 0 : params_node->children->length;
@@ -802,6 +814,24 @@ static struct codegen_val codegen_ret(struct codegen *c, struct ast_node *node) 
     LLVMBuildRet(c->builder, ret_val.value);
     return (struct codegen_val) { .value = NULL, .type = LEX_VOID };
 }
+
+static struct codegen_val codegen_assign(struct codegen *c, struct ast_node *node) {
+    const struct lex_token *name = node->value;
+    if (name == NULL || name->start == NULL || node->children == NULL || node->children->length != 1)
+        return codegen_err(c, name, "incorrectly formed codegen assignment node");
+
+    struct codegen_val rhs_val_raw = codegen_node(c, &node->children->list[0]);
+    struct var_entry *lhs = lookup_table(c->scope, name->start, (int) name->length, true);
+    if (lhs == NULL || lhs->kind != TYPE_VAR)
+        return codegen_err(c, name, "variable undefined in this scope");
+    struct codegen_val rhs_val = codegen_convert(c, rhs_val_raw, lhs->type, name, false);
+    if (rhs_val.value == NULL)
+        return rhs_val;
+    
+    var_write(c, c->scope, name->start, name->length, rhs_val.value);
+    return rhs_val;
+}
+
 // this should switch based on the various ast_node root types.
 // for example, consider AST_FUNC vs. AST_IF vs. AST_REP vs. ...
 // note that AST_EXPR consider binary and unary cases, thus it does it inherently
@@ -819,6 +849,8 @@ static struct codegen_val codegen_node(struct codegen *c, struct ast_node *root_
             return codegen_func_decl(c, root_node);
         case AST_FUNC_CALL:
             return codegen_func_call(c, root_node);
+        case AST_ASSIGN:
+            return codegen_assign(c, root_node);
         case AST_RET:
             return codegen_ret(c, root_node);
     }

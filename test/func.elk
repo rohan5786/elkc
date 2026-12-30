@@ -1,6 +1,8 @@
-i32 x() {
-    i32 x = 1;
-    ret x;
+i32 x = 1;
+void inc() {
+    x = x + 1;
+    ret;
 };
-
-x();
+inc();
+inc();
+x;

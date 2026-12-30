@@ -126,6 +126,8 @@ static const char *ast_node_to_str(const struct ast_node *node) {
 			return "AST_FUNC_DECL";
 		case AST_FUNC_CALL:
 			return "AST_FUNC_CALL";
+		case AST_ASSIGN:
+			return "AST_ASSIGN";
 		case AST_RET:
 			return "AST_RET";
 		default:
@@ -151,10 +153,10 @@ void print_ast_node(const struct ast_node *node, int depth) {
 
 	switch (node->kind) {
 		case AST_LEAF:
-			printf("[ %20s | %20.*s ]\n", node_kind, len, token_str);
+			printf("[ %12s | %12.*s ]\n", node_kind, len, token_str);
 			break;
 		default:
-			printf("[ %20s | %20.*s ]\n", node_kind, len, token_str);
+			printf("[ %12s | %12.*s ]\n", node_kind, len, token_str);
 			print_ast_list_indented(node->children, depth + 1);
 			break;
   }

@@ -21,6 +21,7 @@ enum ast_kind {
   // AST_VAR_READ,
   AST_FUNC_DECL,
   AST_FUNC_CALL,
+  AST_ASSIGN,
   AST_RET,
   // doesn't work :(
   // AST_INT_LIT,

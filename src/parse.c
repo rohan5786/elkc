@@ -389,7 +389,7 @@ static bool is_var_form(struct parser *p) {
     return var_type_ok && sequence_ok;
 }
 
-// min lenght: func [decl]: <ret_type> <identifier> <left_paren> <right_paren> <left_brace> <right_brace> <s.c.>
+// min length: func [decl]: <ret_type> <identifier> <left_paren> <right_paren> <left_brace> <right_brace> <s.c.>
 // so 8 with EOF
 static bool is_func_form(struct parser *p) {
     // cannot be a func
@@ -398,6 +398,20 @@ static bool is_func_form(struct parser *p) {
     const bool func_type_ok = is_func_type(peek_token(p)->type);
     const bool sequence_ok = p->list->list[p->pos + 1].type == LEX_IDENTIFIER && p->list->list[p->pos + 2].type == LEX_LEFT_PAREN;
     return func_type_ok && sequence_ok;
+}
+
+// min length: <identifier> <equals> <single_token> <s.c.>; 5 with EOF
+static bool is_assign_form(struct parser *p) {
+    if (p->pos + 4 >= p->list->length)
+        return false;
+    
+    const bool identifier_ok = peek_token(p)->type == LEX_IDENTIFIER;
+    const bool equal_ok = p->list->list[p->pos + 1].type == LEX_EQUAL;
+    if (!identifier_ok && equal_ok) {
+        err_msg(p, peek_token(p), "invalid assignment target, expected identifier");
+        return false;
+    }
+    return identifier_ok && equal_ok;
 }
 
 static struct ast_node *ret_stmt(struct parser *p) {
@@ -415,6 +429,22 @@ static struct ast_node *ret_stmt(struct parser *p) {
     return node;
 }
 
+static struct ast_node *assign_stmt(struct parser *p) {
+    const struct lex_token *name = peek_token(p);
+    p->pos += 2; // skip equals!
+    struct ast_node *node = make_ast_node(AST_ASSIGN, name);
+    if (node == NULL)
+        return NULL;
+    
+    struct ast_node *rhs = parse_expression(p);
+    if (rhs == NULL) {
+        free_ast_node(node);
+        return NULL;
+    }
+    add_ast_child(node, rhs);
+    return node;
+}
+
 static struct ast_node *parse_statement(struct parser *p) {
     struct ast_node *stmt;
     const struct lex_token *first_token = peek_token(p);
@@ -427,6 +457,9 @@ static struct ast_node *parse_statement(struct parser *p) {
     }
     else if (is_var_form(p)) {
         stmt = var_declaration(p);
+    }
+    else if (is_assign_form(p)) {
+        stmt = assign_stmt(p);
     }
     else if (match_lex_type(p, LEX_RET)) {
         stmt = ret_stmt(p);
