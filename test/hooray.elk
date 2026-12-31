@@ -1,15 +1,45 @@
-i32 x = 1;
+str i8_to_str(i8 x) {
+    if (x == 1) { ret "1"; };
+    if (x == 2) { ret "2"; };
+    if (x == 3) { ret "3"; };
+    if (x == 4) { ret "4"; };
+    if (x == 5) { ret "5"; };
+    if (x == 6) { ret "6"; };
+    if (x == 7) { ret "7"; };
+    if (x == 8) { ret "8"; };
+    if (x == 9) { ret "9"; };
+    if (x == 10) { ret "10"; };
+    ret "unknown i8";
+};
+
+str sad_face = "";
+str hoo = "";
+str ray = "";
+str hooray = "";
+
+i8 x = 1;
+
 rep (x <= 10) {
-    x; ": ";
-    if (x % 2 == 0) {
-        "hoo";
+    if (x % 2 == 0 && x % 3 == 0) {
+        hooray = hooray + i8_to_str(x);        
+        hooray = hooray + " ";
     };
-    if (x % 3 == 0) {
-        "ray";
+    if (x % 2 == 0 && x % 3 != 0) {
+        hoo = hoo + i8_to_str(x);        
+        hoo = hoo + " ";
     };
-    if (x % 3 != 0 && x % 2 != 0) {
-        ":(";
+    if (x % 2 != 0 && x % 3 == 0) {
+        ray = ray + i8_to_str(x);        
+        ray = ray + " ";
     };
-    "\n";
+    if (x % 2 != 0 && x % 3 != 0) {
+        sad_face = sad_face + i8_to_str(x);
+        sad_face = sad_face + " ";
+    };
     x = x + 1;
 };
+
+":(     -->  " + sad_face + "\n";
+"hoo    -->  " + hoo + "\n";
+"ray    -->  " + ray + "\n";
+"hooray -->  " + hooray + "\n";
