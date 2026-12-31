@@ -1,8 +1,6 @@
-.vscode
 .vscode/
-src/*.d
-src/*.o
+obj/
+deps/
 elkc
 output.ll
-bin
 bin/

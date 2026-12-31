@@ -3,10 +3,12 @@ CC ?= cc
 LLVM_CONFIG ?= llvm-config
 TARGET := elkc
 OUT_DIR ?= bin
+O_DIR ?= obj
+D_DIR ?= deps
 
 SRCS := $(wildcard src/*.c)
-OBJS := $(SRCS:.c=.o)
-DEPS := $(OBJS:.o=.d)
+OBJS := $(patsubst src/%.c, $(O_DIR)/%.o, $(SRCS)) # pattern substitute
+DEPS := $(patsubst src/%.c, $(D_DIR)/%.d, $(SRCS))
 
 CFLAGS := -std=c17 -O3 -g -Wall -Wextra -MMD -MP $(shell $(LLVM_CONFIG) --cflags)
 LDFLAGS := $(shell $(LLVM_CONFIG) --ldflags)
@@ -33,9 +35,7 @@ build: $(TARGET)
 
 # make compile file=test/example.elk --> ./bin/example
 # make compile file=test/example.elk out=math --> ./bin/math
-
-compile: build
-	@mkdir -p "$(OUT_DIR)"
+compile: build | $(OUT_DIR)
 	@./$(TARGET) "$(file)"
 	@$(CLANG) -Wno-override-module output.ll -o "$(OUT_DIR)/$(out)"
 
@@ -46,11 +46,14 @@ run: compile
 $(TARGET): $(OBJS)
 	$(CC) $(LDFLAGS) $(OBJS) $(LDLIBS) -o $@
 
-%.o: %.c
-	$(CC) $(CFLAGS) -c $< -o $@
+$(O_DIR)/%.o: src/%.c | $(O_DIR) $(D_DIR)
+	$(CC) $(CFLAGS) -MF $(D_DIR)/$*.d -c $< -o $@
+
+$(OUT_DIR) $(O_DIR) $(D_DIR):
+	@mkdir -p $@
 
 -include $(DEPS)
 
 clean:
-	rm -f $(TARGET) $(OBJS) $(DEPS) output.ll
-	rm -rf $(OUT_DIR)
+	rm -f $(TARGET) output.ll
+	rm -rf $(OUT_DIR) $(OBJS) $(DEPS)
