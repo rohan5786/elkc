@@ -56,4 +56,4 @@ $(OUT_DIR) $(O_DIR) $(D_DIR):
 
 clean:
 	rm -f $(TARGET) output.ll
-	rm -rf $(OUT_DIR) $(OBJS) $(DEPS)
+	rm -rf $(OUT_DIR) $(O_DIR) $(D_DIR)
